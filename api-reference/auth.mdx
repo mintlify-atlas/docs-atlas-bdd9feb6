@@ -1,0 +1,152 @@
+---
+title: "Auth endpoints"
+description: "Register, log in, and authenticate with Google."
+---
+
+All auth endpoints are unauthenticated and rate-limited to 5 requests per 15-minute window (failed requests only).
+
+---
+
+## Register
+
+`POST /auth/register`
+
+Create a new account with email and password. A default studio is automatically provisioned for the new user.
+
+### Request body
+
+<ParamField body="name" type="string" required>
+  Display name. Must be 2–16 characters.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  Valid email address.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Password. Must be 6–16 characters and include at least one uppercase letter, one lowercase letter, one digit, and one special character.
+</ParamField>
+
+### Response
+
+**`201 Created`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">Human-readable confirmation.</ResponseField>
+<ResponseField name="user" type="object">
+  <Expandable title="user properties">
+    <ResponseField name="id" type="string">UUID of the newly created user.</ResponseField>
+    <ResponseField name="name" type="string">Display name.</ResponseField>
+    <ResponseField name="email" type="string">Email address.</ResponseField>
+    <ResponseField name="image" type="string">Profile image URL, nullable.</ResponseField>
+    <ResponseField name="provider" type="string">`"credentials"`.</ResponseField>
+    <ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
+    <ResponseField name="updatedAt" type="string">ISO 8601 timestamp.</ResponseField>
+  </Expandable>
+</ResponseField>
+<ResponseField name="studio" type="object">The default studio created for the user.</ResponseField>
+
+**Error codes:** `400` (validation failure or email already taken), `500` (studio creation failed)
+
+<CodeGroup>
+
+```bash Register
+curl --request POST \
+  --url http://localhost:9000/auth/register \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "name": "Ada Lovelace",
+    "email": "ada@example.com",
+    "password": "Secret1!"
+  }'
+```
+
+</CodeGroup>
+
+---
+
+## Login
+
+`POST /auth/login`
+
+Authenticate with email and password. Returns an access token valid for 24 hours.
+
+### Request body
+
+<ParamField body="email" type="string" required>
+  Registered email address.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Account password.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Login successful"`.</ResponseField>
+<ResponseField name="user" type="object">User object (same shape as register).</ResponseField>
+<ResponseField name="studioSlug" type="string">The URL slug of the user's studio.</ResponseField>
+<ResponseField name="accessToken" type="string">JWT bearer token. Valid for 1 day.</ResponseField>
+
+**Error codes:** `400` (validation failure), `401` (invalid email or password), `500`
+
+<CodeGroup>
+
+```bash Login
+curl --request POST \
+  --url http://localhost:9000/auth/login \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "email": "ada@example.com",
+    "password": "Secret1!"
+  }'
+```
+
+</CodeGroup>
+
+---
+
+## Google OAuth
+
+`POST /auth/google`
+
+Sign in or register using a Google account. If the email already exists with a Google provider, a new token is issued. If the email exists with the `credentials` provider, the request is rejected.
+
+### Request body
+
+<ParamField body="email" type="string" required>
+  Email address obtained from the Google ID token.
+</ParamField>
+
+<ParamField body="name" type="string">
+  Display name from the Google profile. Defaults to `"Google User"` if omitted.
+</ParamField>
+
+### Response
+
+**`201 Created`** (new user) or **`200 OK`** (existing Google user)
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">Result message.</ResponseField>
+<ResponseField name="user" type="object">User object. `provider` will be `"google"`.</ResponseField>
+<ResponseField name="studioSlug" type="string">The URL slug of the user's studio.</ResponseField>
+<ResponseField name="accessToken" type="string">JWT bearer token. Valid for 1 day.</ResponseField>
+
+**Error codes:** `400` (email registered with password), `500`
+
+<CodeGroup>
+
+```bash Google OAuth
+curl --request POST \
+  --url http://localhost:9000/auth/google \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "email": "ada@gmail.com",
+    "name": "Ada Lovelace"
+  }'
+```
+
+</CodeGroup>

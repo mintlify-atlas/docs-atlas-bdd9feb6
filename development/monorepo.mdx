@@ -1,0 +1,308 @@
+---
+title: "Monorepo structure"
+description: "How Audora's Turborepo monorepo is organized and how to work with it."
+---
+
+Audora is a **Turborepo monorepo** managed with **Bun workspaces**. All apps and shared packages live in a single repository, enabling atomic commits, shared tooling, and coordinated builds across the entire stack.
+
+## Directory layout
+
+```text
+audora/
+├── apps/
+│   ├── audora-frontend/       # Next.js 16 web application
+│   ├── audora-api/            # Express 5 REST API
+│   └── audora-signal/         # WebSocket signaling server
+├── packages/
+│   ├── database/              # Prisma ORM + PostgreSQL services
+│   ├── types/                 # Shared Zod schemas and TypeScript types
+│   ├── eslint-config/         # Shared ESLint flat-config presets
+│   ├── tailwind-css/          # Shared Tailwind CSS globals and theme tokens
+│   └── typescript-config/     # Shared tsconfig base files
+├── docker/                    # Production Dockerfiles
+├── deploy/                    # Deployment scripts and config
+├── nginx-conf/                # Nginx reverse-proxy configuration
+├── docker-compose.yaml        # Full-stack Docker Compose
+├── turbo.json                 # Turborepo pipeline configuration
+└── package.json               # Root workspace manifest
+```
+
+## Apps
+
+<CardGroup cols={3}>
+  <Card title="audora-frontend" icon="monitor">
+    **Next.js 16** frontend with Turbopack in dev mode. Uses React 19, TanStack Query, Zustand, Framer Motion, NextAuth, and Tailwind CSS v4. Deployed as a containerized Next.js production server.
+  </Card>
+  <Card title="audora-api" icon="server">
+    **Express 5 / Bun** REST API. Handles authentication (JWT + bcrypt), studio/project/recording management, file uploads (Multer), background jobs (BullMQ), and Kafka event publishing.
+  </Card>
+  <Card title="audora-signal" icon="radio">
+    **WebSocket (ws) / Bun** signaling server. Brokers WebRTC offer/answer/ICE-candidate exchanges between recording participants and emits room lifecycle events.
+  </Card>
+</CardGroup>
+
+### audora-frontend
+
+| Detail | Value |
+|--------|-------|
+| Framework | Next.js 16.0.8 |
+| Runtime in dev | Turbopack (`next dev --turbopack`) |
+| State management | Zustand 5 |
+| Data fetching | TanStack Query 5 |
+| Auth | NextAuth 4 (Google + credentials) |
+| Styling | Tailwind CSS 4, `@audora/tailwind-css` globals |
+| Animation | Framer Motion 12 |
+
+### audora-api
+
+| Detail | Value |
+|--------|-------|
+| Framework | Express 5 |
+| Runtime | Bun |
+| Auth | JWT (`jsonwebtoken`) + bcrypt |
+| Queue | BullMQ |
+| Messaging | KafkaJS |
+| File uploads | Multer 2 |
+| Rate limiting | `express-rate-limit` |
+| Input validation | `@audora/types` (Zod schemas) |
+| Database | `@audora/database` |
+
+### audora-signal
+
+| Detail | Value |
+|--------|-------|
+| Transport | WebSocket (`ws` 8) |
+| Runtime | Bun |
+| Auth | JWT token verification |
+| Types | `@audora/types` signaling schemas |
+| Database | `@audora/database` (studio token lookup) |
+
+## Packages
+
+<Accordion title="@audora/database">
+  Provides the Prisma client generated from `packages/database/prisma/schema.prisma` and exports typed service functions for every domain entity.
+
+  **Named exports:**
+  - `@audora/database/userServices`
+  - `@audora/database/studioServices`
+  - `@audora/database/projectServices`
+  - `@audora/database/trackServices`
+  - `@audora/database/recordingServices`
+
+  See [Database management](/development/database) for full details.
+</Accordion>
+
+<Accordion title="@audora/types">
+  Shared **Zod schemas and inferred TypeScript types** used by both the API and frontend to guarantee consistent validation across the network boundary.
+
+  **Modules:**
+  - `src/user.ts` — `UserRegisterSchema`, `UserLoginSchema`, `passwordSchema`, `nameSchema`, `emailSchema`
+  - `src/studio.ts` — `StudioSchema`, `CreateStudioSchema`, `UpdateStudioSchema`, `UpdateStudioSettingSchema`, `LanguageSchema`
+  - `src/signaling.ts` — `InboundMessageSchema`, `OutboundMessageSchema`, `ParticipantSchema`, `WebRTCDataSchema`
+
+  Import from `@audora/types`:
+  ```ts
+  import { UserRegisterSchema, type UserSignup } from "@audora/types";
+  import { type InboundMessage } from "@audora/types";
+  ```
+</Accordion>
+
+<Accordion title="@audora/eslint-config">
+  Shared **ESLint flat-config** presets built on top of `typescript-eslint`, `eslint-config-prettier`, `eslint-plugin-turbo`, and `eslint-plugin-only-warn`.
+
+  **Presets available:**
+  - `base.js` — Node/TypeScript base (used by `audora-api` and `audora-signal`)
+  - `next.js` — Next.js preset extending base
+  - `react-internal.js` — React library preset
+
+  Key rules enforced:
+  - `turbo/no-undeclared-env-vars` — warns when `turbo.json` env list is incomplete
+  - `@typescript-eslint/no-unused-vars` — warns, ignores `_`-prefixed identifiers
+  - All ESLint severity levels are downgraded to warnings via `only-warn`
+</Accordion>
+
+<Accordion title="@audora/tailwind-css">
+  Shared **Tailwind CSS v4 globals** that define Audora's design token system.
+
+  - Primary palette: `--color-primary-100` through `--color-primary-800` (purple scale, base `#7357ff`)
+  - Dashboard backgrounds: `--color-dashboard-bg-darkest`, `--color-dashboard-bg`, `--color-dashboard-bg-light`
+  - Studio backgrounds: `--color-studio-bg`, `--color-studio-bg-light`
+
+  Import in any app's CSS entry point:
+  ```css
+  @import "@audora/tailwind-css/globals.css";
+  ```
+</Accordion>
+
+<Accordion title="@audora/typescript-config">
+  Shared **tsconfig base files** that apps extend.
+
+  | File | Used by |
+  |------|---------|
+  | `base.json` | `audora-api`, `audora-signal`, internal packages |
+  | `nextjs.json` | `audora-frontend` |
+  | `react-library.json` | React component packages |
+
+  Key compiler options in `base.json`: `strict: true`, `target: "ES2022"`, `module: "NodeNext"`, `noUncheckedIndexedAccess: true`.
+</Accordion>
+
+## Turborepo pipeline
+
+The pipeline is defined in `turbo.json`. Turborepo uses it to determine task ordering, caching, and environment variable hashing.
+
+<Tabs>
+  <Tab title="build">
+    ```json
+    "build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*"],
+      "outputs": [".next/**", "!.next/cache/**"],
+      "env": [
+        "NEXT_PUBLIC_SITE_URL",
+        "NEXT_PUBLIC_API_URL",
+        "NEXT_PUBLIC_SIGNAL_URL",
+        "NODE_ENV",
+        "GOOGLE_CLIENT_ID",
+        "GOOGLE_CLIENT_SECRET",
+        "NEXTAUTH_SECRET",
+        "NEXTAUTH_URL"
+      ]
+    }
+    ```
+
+    `^build` means a package must finish building before any package that depends on it starts. Output (`.next/`) is cached and restored on subsequent runs when inputs are unchanged.
+  </Tab>
+  <Tab title="dev">
+    ```json
+    "dev": {
+      "cache": false,
+      "persistent": true
+    }
+    ```
+
+    Caching is disabled (output changes every run). Marked `persistent` so Turborepo keeps the process alive indefinitely and does not treat it as a one-shot task.
+  </Tab>
+  <Tab title="lint / check-types">
+    ```json
+    "lint": {
+      "dependsOn": ["^lint"]
+    },
+    "check-types": {
+      "dependsOn": ["^check-types"]
+    }
+    ```
+
+    Both tasks respect dependency order (shared packages are linted/type-checked first) and results are cached by Turborepo.
+  </Tab>
+  <Tab title="start:*">
+    ```json
+    "start:frontend": {
+      "dependsOn": ["build"],
+      "persistent": true
+    },
+    "start:api": {
+      "dependsOn": ["^db:deploy"],
+      "cache": false,
+      "persistent": true
+    },
+    "start:signal": {
+      "dependsOn": ["^db:deploy"],
+      "cache": false,
+      "persistent": true
+    }
+    ```
+
+    `start:frontend` waits for a successful build. `start:api` and `start:signal` wait for migrations (`db:deploy`) before starting so the schema is always up-to-date.
+  </Tab>
+  <Tab title="db:*">
+    All database tasks set `cache: false` and declare `DATABASE_URL` in `env` so Turborepo hashes the connection string into the cache key.
+
+    | Task | Behaviour |
+    |------|-----------|
+    | `db:generate` | Regenerates Prisma client; `persistent: true` |
+    | `db:deploy` | Applies pending migrations then regenerates client |
+    | `db:migrate` | Creates a new migration file and applies it |
+    | `db:seed` | Runs `prisma/seed.ts` |
+    | `db:reset` | Drops and recreates the database, re-applies all migrations |
+    | `db:studio` | Opens Prisma Studio in a browser |
+  </Tab>
+</Tabs>
+
+## Bun workspaces
+
+The root `package.json` declares Bun workspaces that cover every directory under `apps/` and `packages/`:
+
+```json
+"packageManager": "bun@1.3.10",
+"workspaces": [
+  "apps/*",
+  "packages/*"
+]
+```
+
+Bun hoists shared dependencies to the root `node_modules` and links workspace packages by name (e.g. `@audora/database`) so apps import them as if they were published npm packages.
+
+## Root-level scripts
+
+| Script | What it runs |
+|--------|--------------|
+| `bun run dev` | `turbo run dev` — starts all apps in watch mode |
+| `bun run build` | `turbo run build` — production build for all apps |
+| `bun run start` | Starts frontend, API, and signal server in production mode |
+| `bun run start:frontend` | Production start for `audora-frontend` only |
+| `bun run start:api` | Production start for `audora-api` only |
+| `bun run start:signal` | Production start for `audora-signal` only |
+| `bun run lint` | `turbo run lint` — ESLint across all packages |
+| `bun run format` | Prettier write for all `*.ts`, `*.tsx`, `*.md` files |
+| `bun run check-types` | `turbo run check-types` — `tsc --noEmit` across all packages |
+| `bun run db:up` | `docker compose up -d database` |
+| `bun run db:down` | `docker compose down database` |
+| `bun run db:deploy` | Apply pending migrations + regenerate Prisma client |
+| `bun run db:migrate` | Create + apply a new Prisma migration |
+| `bun run db:seed` | Seed the database with sample data |
+| `bun run db:studio` | Open Prisma Studio |
+| `bun run db:generate` | Regenerate Prisma client only |
+| `bun run db:reset` | Drop DB, re-apply all migrations, re-seed |
+| `bun run infra:up` | `docker compose up -d` — start all infrastructure |
+| `bun run infra:down` | `docker compose down` — stop all infrastructure |
+| `bun run infra:build` | Rebuild all Docker images without cache |
+
+## Working with individual apps
+
+### Running a single app
+
+Use Turborepo's `--filter` flag to scope any task to a specific workspace:
+
+```bash
+# Start only the API in dev mode
+turbo run dev --filter=audora-api
+
+# Build only the frontend
+turbo run build --filter=audora-frontend
+
+# Type-check the signal server
+turbo run check-types --filter=audora-signal
+```
+
+<Tip>
+  `--filter` accepts glob patterns and dependency operators. `--filter=audora-api...` also builds everything `audora-api` depends on.
+</Tip>
+
+### Adding dependencies
+
+Always scope `bun add` to the target workspace so the dependency is declared in the correct `package.json`:
+
+```bash
+# Add a runtime dependency to audora-api
+bun add express-validator --filter=audora-api
+
+# Add a dev dependency to audora-frontend
+bun add -D @types/node --filter=audora-frontend
+
+# Add a dependency to the database package
+bun add pg --filter=@audora/database
+```
+
+<Note>
+  Running `bun add` from the repo root without `--filter` installs the package as a **root** dependency. This is only appropriate for tools that operate across the entire monorepo (e.g., Prettier, Turbo).
+</Note>

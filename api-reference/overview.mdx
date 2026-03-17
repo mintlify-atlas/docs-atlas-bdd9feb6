@@ -1,0 +1,115 @@
+---
+title: "API Overview"
+description: "Base URLs, request format, response format, and error codes for the Audora API."
+---
+
+The Audora API is a REST API built with Express.js. It handles user authentication, studio management, project management, meeting token generation, and recording uploads. A separate WebSocket signaling server coordinates real-time WebRTC sessions.
+
+## Base URLs
+
+| Service | Development URL | Description |
+|---|---|---|
+| REST API | `http://localhost:9000` | Express.js HTTP API |
+| WebSocket | `ws://localhost:8000` | Real-time signaling server |
+| Health check | `http://localhost:8001/health` | Signal server health endpoint |
+
+The frontend URL is configurable via the `NEXT_PUBLIC_HTTP_URL` environment variable.
+
+## Route summary
+
+| Prefix | Description | Auth required |
+|---|---|---|
+| `/auth` | Register, log in, Google OAuth | No |
+| `/profile` | Update profile name | Yes |
+| `/studio` | Create, read, update, delete studios | Yes |
+| `/project` | Manage recording projects | Yes |
+| `/meeting` | Generate WebRTC session tokens | No |
+| `/recording` | Upload recording chunks | No |
+| `/track` | Track management | — |
+
+## Request format
+
+All request bodies must be JSON. Set the `Content-Type` header on all POST and PUT requests.
+
+```bash
+Content-Type: application/json
+```
+
+For authenticated endpoints, include the bearer token in the `Authorization` header:
+
+```bash
+Authorization: Bearer <token>
+```
+
+## Response format
+
+All responses return JSON. The top-level shape is consistent across all endpoints:
+
+```json
+{
+  "success": true,
+  "message": "Human-readable result message",
+  "data": { ... }
+}
+```
+
+Error responses follow the same shape with `success: false`:
+
+```json
+{
+  "success": false,
+  "message": "Error description"
+}
+```
+
+Some endpoints use an `error` key instead of `message` for validation errors:
+
+```json
+{
+  "success": false,
+  "error": "Validation error details"
+}
+```
+
+## HTTP status codes
+
+| Code | Name | When used |
+|---|---|---|
+| `200` | OK | Successful read or update |
+| `201` | Created | Successful resource creation |
+| `204` | No Content | Successful deletion with no body |
+| `400` | Bad Request | Missing or invalid request parameters |
+| `401` | Unauthorized | Missing, invalid, or expired JWT |
+| `403` | Forbidden | Authenticated but not authorized for the resource |
+| `404` | Not Found | Requested resource does not exist |
+| `409` | Conflict | Resource already exists |
+| `422` | Unprocessable Entity | Request understood but semantically invalid |
+| `500` | Internal Server Error | Unexpected server-side failure |
+| `503` | Service Unavailable | Service temporarily unavailable |
+
+## Rate limiting
+
+Auth endpoints are rate-limited to prevent brute-force attacks. Rate limit headers are included in responses (`RateLimit-*` standard headers).
+
+| Limiter | Applies to | Window | Max requests | Notes |
+|---|---|---|---|---|
+| `authLimiter` | `POST /auth/register`, `POST /auth/login`, `POST /auth/google` | 15 minutes | 5 | Successful requests are not counted |
+| `verifyLimiter` | Verification endpoints | 1 minute | 10 | — |
+
+When the limit is exceeded, the API returns:
+
+```json
+{ "error": "Too many login attempts. Try again in 15 minutes." }
+```
+
+## CORS
+
+The API allows cross-origin requests from the following origins:
+
+- `http://localhost:3000` (local frontend development)
+- `https://www.audora.xyz` (production)
+- The value of the `FRONTEND_URL` environment variable
+
+Allowed methods: `GET`, `POST`, `PUT`, `DELETE`  
+Allowed headers: `Content-Type`, `Authorization`  
+Credentials are permitted.

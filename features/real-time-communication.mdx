@@ -1,0 +1,209 @@
+---
+title: "Real-Time Communication"
+description: "WebRTC peer-to-peer connections orchestrated by Audora's dedicated WebSocket signaling server."
+---
+
+Audora uses WebRTC for peer-to-peer audio/video streams between participants. A dedicated **signaling server** (`audora-signal`) brokers the connection setup and forwards room management events. Once peers have exchanged SDP offers and ICE candidates, media flows directly between browsers without passing through the server.
+
+## Architecture
+
+```
+ Browser A                Signal Server              Browser B
+    │                   (ws://localhost:8000)            │
+    │──── webrtc:offer ──────────────────────────────────▶│
+    │◀─── webrtc:answer ─────────────────────────────────│
+    │──── webrtc:ice-candidate ──────────────────────────▶│
+    │◀─── webrtc:ice-candidate ───────────────────────────│
+    │                                                     │
+    │◀═══════════ WebRTC P2P media stream ════════════════│
+```
+
+The signal server runs on two ports:
+- **Port 8000** — WebSocket endpoint for all real-time messages
+- **Port 8001** — HTTP health check endpoint
+
+## Authentication
+
+Every WebSocket connection must present a meeting JWT as a query parameter:
+
+```
+ws://localhost:8000?token=<meeting_jwt>
+```
+
+The server extracts the token from the URL, verifies it using the `NEXTAUTH_SECRET`, and closes the socket immediately if verification fails. No messages are processed from unauthenticated connections.
+
+### Meeting token payload
+
+```typescript
+interface MeetingTokenPayload {
+  studioId: string;
+  studioSlug: string;        // identifies the room
+  roomId: string;
+  userId: string;
+  participantId: string;
+  participantRole: 'host' | 'guest';
+  recordable: boolean;
+}
+```
+
+The `studioSlug` is used as the room key throughout the signal server. The `participantRole` is enforced for operations that are restricted to hosts (ending a meeting, for example).
+
+## Message types
+
+All messages are JSON objects with a `type` field and a `data` payload:
+
+```typescript
+// Outbound from a client
+interface InboundMessage {
+  type: string;
+  data: Record<string, unknown>;
+}
+```
+
+The signal server routes messages to one of three handlers based on type:
+
+<Tabs>
+  <Tab title="Room events">
+    Handled by `roomEventHandler`. These messages manage who is in the room.
+
+    | Type | Direction | Description |
+    |------|-----------|-------------|
+    | `user:join` | Client → Server | Join the room with `name`, `micOn`, `camOn` |
+    | `user:leave` | Client → Server | Leave the room gracefully |
+    | `meeting:end` | Client → Server | End the session for all participants (host only) |
+
+    When a user joins successfully, the server sends two messages back to the joining socket:
+    - `room:ready` — contains `selfSocketId`, `projectId`, and `trackId`
+    - `participants:list` — a list of all other participants already in the room
+
+    All other participants receive a `user:joined` broadcast.
+
+    When a user leaves, all other participants receive a `user:left` broadcast.
+  </Tab>
+  <Tab title="WebRTC signaling">
+    Handled by `webRTCHandler`. These messages are forwarded directly between peers; the server does not inspect the SDP or ICE data.
+
+    | Type | Description |
+    |------|-------------|
+    | `webrtc:offer` | SDP offer from the initiating peer |
+    | `webrtc:answer` | SDP answer from the receiving peer |
+    | `webrtc:ice-candidate` | ICE candidate exchange |
+
+    Each message must include a `to` field containing the target participant's `socketId`. The server looks up the target in the room's participant list and forwards the message, injecting `from: <sender_socketId>` into the data payload.
+
+    ```json
+    // Sent by Browser A
+    {
+      "type": "webrtc:offer",
+      "data": {
+        "to": "<target_socketId>",
+        "sdp": { "type": "offer", "sdp": "v=0..." }
+      }
+    }
+
+    // Received by Browser B (server injects 'from')
+    {
+      "type": "webrtc:offer",
+      "data": {
+        "to": "<target_socketId>",
+        "from": "<sender_socketId>",
+        "sdp": { "type": "offer", "sdp": "v=0..." }
+      }
+    }
+    ```
+  </Tab>
+  <Tab title="Meeting events">
+    Handled by `meetingHandler`. These messages manage in-session state and are broadcast to all other room participants.
+
+    | Type | Description |
+    |------|-------------|
+    | `mic:toggle` | Notify others that a participant muted/unmuted (`micOn`, `socketId`) |
+    | `cam:toggle` | Notify others that a participant turned camera on/off (`camOn`, `socketId`) |
+    | `project-id` | Host sets the active project ID for the room |
+    | `track-id` | Host sets the active track ID for the room |
+    | `recording:start` | Notify all participants that recording has begun (`recordingStatus: true`) |
+    | `recording:stop` | Notify all participants that recording has stopped (`recordingStatus: false`) |
+  </Tab>
+</Tabs>
+
+## Room management
+
+Rooms are stored in an in-memory `Map<string, Room>` keyed by `studioSlug`. Each room holds its participants plus the active `projectId` and `trackId`.
+
+```typescript
+interface Room {
+  roomId: string;
+  projectId?: string | null;
+  trackId?: string | null;
+  recordingStatus?: boolean;
+  participants: Participant[];
+}
+
+interface Participant {
+  userId: string;
+  name: string;
+  role: 'host' | 'guest';
+  micOn: boolean;
+  camOn: boolean;
+  socketId: string;   // UUID assigned on join; used as the WebRTC peer address
+  socket: WebSocket;
+}
+```
+
+### Capacity limits
+
+The room manager enforces hard limits:
+- **1 host** per room
+- **2 guests** maximum per room
+
+Attempting to join as a host when one already exists, or as a guest when two guests are already present, results in an error and the socket is closed.
+
+### Disconnect handling
+
+When a WebSocket closes (including abnormal closures with code `1006`), the server automatically triggers the `user:leave` flow, removes the participant from the room, and broadcasts a `user:left` event. If the room becomes empty it is deleted from the map.
+
+The `useSignaling` hook on the client side retries abnormal disconnections with exponential backoff (up to 3 attempts, capped at 10 s):
+
+```typescript
+const delay = Math.min(1000 * Math.pow(2, retryCount - 1), 10000);
+```
+
+## Health check
+
+The signal server exposes an HTTP health endpoint on port 8001, suitable for Docker healthchecks and load balancer probes:
+
+```bash
+curl http://localhost:8001/health
+```
+
+```json
+{ "status": "ok", "service": "signal" }
+```
+
+## Frontend integration
+
+The `useSignaling` hook manages the WebSocket connection lifecycle. It reuses a singleton socket for the same `studioSlug` and cleans up on component unmount.
+
+```typescript
+import { useSignaling } from '@/hooks/webrtc/useSignaling';
+
+const { sendMessage, socket, status, isReady, reconnect } = useSignaling({
+  studioSlug: 'my-podcast-studio',
+  token: meetingJwt,
+  onMessage: (message) => handleIncomingMessage(message),
+  onOpen: () => console.log('Connected to signal server'),
+  onClose: () => setMeetingStarted(false),
+});
+```
+
+| Return value | Type | Description |
+|--------------|------|-------------|
+| `sendMessage` | `(message: Message) => void` | Send a JSON message if the socket is open |
+| `socket` | `WebSocket \| null` | The underlying WebSocket instance |
+| `status` | `'idle' \| 'connecting' \| 'connected' \| 'disconnected'` | Current connection state |
+| `isReady` | `boolean` | `true` when the socket is open and ready to send |
+| `reconnect` | `() => void` | Manually trigger a reconnection attempt |
+
+<Info>
+The `useInitMeeting` hook composes `useSignaling` with `useMediaDevices` to set up the full meeting environment — media stream, participant store, and signal store — in a single call.
+</Info>

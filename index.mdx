@@ -1,97 +1,66 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Audora Documentation"
+description: "High-quality remote podcast recording platform with real-time WebRTC communication, chunk-based uploads, and media processing."
 ---
 
-## Setting up
+## Welcome to Audora
 
-Get your documentation site up and running in minutes.
+Audora is a full-stack, scalable platform for remote audio and video recording. Built with a reliability-first approach, it enables podcasters and content creators to record studio-quality sessions remotely — with every participant's media captured locally and uploaded in real time.
 
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get Audora running locally in minutes with Bun and Docker.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    Understand how the frontend, API, and signal server fit together.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Self-Hosting" icon="server" href="/self-hosting/prerequisites">
+    Deploy Audora on your own infrastructure using Docker Compose.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api-reference/overview">
+    Explore the REST API and WebSocket signaling protocol.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What Audora does
 
-Everything you need to create world-class documentation.
+Audora gives you everything you need for professional remote recording:
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
+<CardGroup cols={2}>
+  <Card title="Studio management" icon="microphone-stand" href="/features/studios">
+    Create and configure recording studios with custom settings for audio quality, video resolution, and session behavior.
   </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
+  <Card title="Project & track organization" icon="folder-open" href="/features/projects">
+    Organize recordings into projects and tracks. Each participant gets their own isolated track for maximum post-production flexibility.
   </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
+  <Card title="WebRTC recording" icon="video" href="/features/recording">
+    Record directly in the browser using the MediaRecorder API. Chunks are uploaded as they are captured — no data loss on disconnect.
   </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
+  <Card title="Real-time communication" icon="tower-broadcast" href="/features/real-time-communication">
+    Low-latency WebRTC peer-to-peer connections orchestrated by a dedicated WebSocket signaling server.
   </Card>
-</Columns>
+  <Card title="Media processing" icon="film" href="/features/media-processing">
+    FFmpeg-powered video transcoding and audio normalization after session upload completes.
+  </Card>
+  <Card title="Secure authentication" icon="lock" href="/api-reference/authentication">
+    JWT-based authentication with support for credentials and Google OAuth via NextAuth.js.
+  </Card>
+</CardGroup>
 
-## Need inspiration?
+## Tech stack
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+| Layer | Technology |
+|---|---|
+| Monorepo | Turborepo + Bun |
+| Frontend | Next.js 15, TailwindCSS v4, Zustand |
+| Backend API | Express.js, Bun runtime |
+| Real-time | WebRTC, WebSocket (`ws`) |
+| Database | PostgreSQL, Prisma ORM |
+| Storage | AWS S3 (multipart upload) |
+| Media | FFmpeg |
+| Auth | NextAuth.js |
+| DevOps | Docker, GitHub Actions |
+
+<Note>
+  Audora is open source under the MIT license. Contributions are welcome — see the [contributing guide](/development/contributing) to get started.
+</Note>

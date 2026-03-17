@@ -1,0 +1,269 @@
+---
+title: "Docker Compose deployment"
+description: "Deploy the full Audora stack with a single Docker Compose command."
+---
+
+Audora ships a `docker-compose.yaml` at the repository root that builds and orchestrates all four services — frontend, API, signal server, and PostgreSQL database — in a single command.
+
+## Deploy the full stack
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/NarsiBhati-Dev/audora.git
+    cd audora
+    ```
+  </Step>
+
+  <Step title="Copy and configure the environment file">
+    ```bash
+    cp .env.example .env
+    ```
+
+    Open `.env` and set at minimum:
+
+    ```bash
+    POSTGRES_PASSWORD=your_secure_db_password
+    DATABASE_URL=postgresql://audora_user:your_secure_db_password@database:5432/audora
+    NEXTAUTH_SECRET=your_random_secret  # openssl rand -base64 32
+    ```
+
+    <Tip>
+      The `DATABASE_URL` host must be `database` (the Docker Compose service name), not `localhost`, when running inside Docker.
+    </Tip>
+  </Step>
+
+  <Step title="Build all Docker images">
+    Build production images for all three application services:
+
+    ```bash
+    bun run infra:build
+    # equivalent to: docker-compose -f docker-compose.yaml build --no-cache
+    ```
+
+    You can also build images individually:
+
+    <CodeGroup>
+
+    ```bash Frontend
+    bun run build:frontend
+    # docker build -f docker/frontend.prod.Dockerfile -t audora-frontend .
+    ```
+
+    ```bash API
+    bun run build:backend
+    # docker build -f docker/backend.prod.Dockerfile -t audora-backend .
+    ```
+
+    ```bash Signal
+    bun run build:signal
+    # docker build -f docker/signal.prod.Dockerfile -t audora-signal .
+    ```
+
+    </CodeGroup>
+
+    <Note>
+      The frontend Dockerfile bakes `NEXT_PUBLIC_*` environment variables into the static bundle at build time. Make sure your `.env` is populated before building.
+    </Note>
+  </Step>
+
+  <Step title="Start all services">
+    ```bash
+    bun run infra:up
+    # equivalent to: docker compose up -d
+    ```
+
+    Docker Compose starts the services in dependency order and runs health checks before marking each service as ready.
+  </Step>
+</Steps>
+
+## Services and ports
+
+| Service | Container name | Port | Description |
+|---|---|---|---|
+| `frontend` | audora-frontend | `3000` | Next.js UI |
+| `backend` | audora-api | `9000` | Express REST API |
+| `signal` | audora-signal | `8000` / `8001` | WebSocket signaling + health check |
+| `database` | audora-postgres | `5432` | PostgreSQL 16 |
+
+Once all services are running, the app is accessible at `http://localhost:3000`.
+
+## Service dependencies and startup order
+
+Docker Compose starts services in the correct order using `depends_on` with health check conditions:
+
+```
+database  →  backend  →  frontend
+          →  signal   →  frontend
+```
+
+The `database` service must pass its `pg_isready` health check before `backend` or `signal` start. Both `backend` and `signal` must pass their own health checks before `frontend` starts.
+
+## Health checks
+
+Each service includes a Docker health check:
+
+| Service | Health check command | Interval | Retries | Start period |
+|---|---|---|---|---|
+| `frontend` | `curl --fail http://localhost:3000` | 10s | 3 | 30s |
+| `backend` | `curl --fail http://localhost:9000/` | 5s | 5 | 15s |
+| `signal` | `curl --fail http://localhost:8001/health` | 5s | 5 | 10s |
+| `database` | `pg_isready -U audora_user -d audora` | 5s | 5 | — |
+
+## Persistent data
+
+PostgreSQL data is persisted in a named Docker volume:
+
+```yaml
+volumes:
+  audora_postgres_data:
+```
+
+This volume survives container restarts and `docker compose down`. To fully remove it (and all database data), run:
+
+```bash
+docker compose down -v
+```
+
+<Warning>
+  `docker compose down -v` permanently deletes all database data. Back up your database before running this command in production.
+</Warning>
+
+## docker-compose.yaml reference
+
+```yaml
+services:
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.prod.Dockerfile
+      args:
+        NEXT_PUBLIC_SITE_URL: http://localhost:3000
+        NEXT_PUBLIC_HTTP_URL: http://backend:9000
+        NEXT_PUBLIC_SIGNALING_URL: ws://localhost:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+      signal:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      NEXTAUTH_URL: http://localhost:3000
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.prod.Dockerfile
+    ports:
+      - "9000:9000"
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      FRONTEND_URL: http://localhost:3000
+      NODE_ENV: production
+    restart: unless-stopped
+
+  signal:
+    build:
+      context: .
+      dockerfile: docker/signal.prod.Dockerfile
+    ports:
+      - "8000:8000"
+      - "8001:8001"
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET}
+      NODE_ENV: production
+    restart: unless-stopped
+
+  database:
+    image: postgres:16
+    restart: always
+    environment:
+      POSTGRES_USER: audora_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: audora
+    volumes:
+      - audora_postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+
+volumes:
+  audora_postgres_data:
+```
+
+## Common operations
+
+### View logs
+
+```bash
+# All services
+docker compose logs -f
+
+# Single service
+docker compose logs -f backend
+docker compose logs -f signal
+docker compose logs -f frontend
+```
+
+### Restart a service
+
+```bash
+docker compose restart backend
+```
+
+### Stop all services
+
+```bash
+bun run infra:down
+# equivalent to: docker compose down
+```
+
+### Rebuild and restart a single service
+
+```bash
+docker compose build backend
+docker compose up -d backend
+```
+
+### Check service status
+
+```bash
+docker compose ps
+```
+
+## Available npm scripts
+
+| Script | Command | Description |
+|---|---|---|
+| `bun run infra:up` | `docker compose up -d` | Start all services in detached mode |
+| `bun run infra:down` | `docker compose down` | Stop and remove containers |
+| `bun run infra:build` | `docker-compose -f docker-compose.yaml build --no-cache` | Rebuild all images without cache |
+| `bun run build:frontend` | `docker build -f docker/frontend.prod.Dockerfile -t audora-frontend .` | Build the frontend image only |
+| `bun run build:backend` | `docker build -f docker/backend.prod.Dockerfile -t audora-backend .` | Build the API image only |
+| `bun run build:signal` | `docker build -f docker/signal.prod.Dockerfile -t audora-signal .` | Build the signal image only |
+| `bun run db:up` | `docker compose up -d database` | Start only the database container |
+| `bun run db:down` | `docker compose down database` | Stop only the database container |
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Environment variables" icon="key" href="/self-hosting/environment-variables">
+    Full reference for every environment variable.
+  </Card>
+  <Card title="CI/CD pipelines" icon="github" href="/self-hosting/cicd">
+    Automate deployments with GitHub Actions.
+  </Card>
+</CardGroup>

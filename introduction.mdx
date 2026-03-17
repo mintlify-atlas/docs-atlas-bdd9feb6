@@ -1,0 +1,49 @@
+---
+title: "Introduction"
+description: "Audora is a scalable, full-stack platform for remote podcast recording with real-time WebRTC communication and reliable media uploads."
+---
+
+Audora is an open-source, full-stack SaaS platform for remote podcast and video recording. It lets hosts and guests join a shared studio session from anywhere, records each participant's audio and video locally in the browser, and uploads media in real time using chunk-based streaming — so no recording is ever lost to a dropped connection.
+
+Built on a Turborepo monorepo with Bun as the runtime, Audora ships three independent services: a Next.js frontend, an Express REST API, and a dedicated WebSocket signaling server. All three are orchestrated through Docker Compose and share a single PostgreSQL database via a centralized Prisma package.
+
+## Key capabilities
+
+- **Studio-grade recording** — Audio and video captured directly in the browser using the MediaRecorder API, with configurable sample rates (44.1 kHz / 48 kHz) and video quality (standard / advanced)
+- **Real-time WebRTC communication** — Low-latency peer-to-peer connections negotiated through a dedicated WebSocket signaling server; supports offer/answer exchange and ICE candidate trickle
+- **Chunk-based uploads** — Recordings are broken into chunks and streamed to S3 as they are captured, with automatic retry; sessions survive network interruptions
+- **Media processing pipeline** — FFmpeg-powered video transcoding and audio normalization triggered after upload completes, with Kafka used for async job dispatch
+- **Studio and project management** — Each user owns a studio with a unique slug and token; recordings are organized into projects and per-participant tracks
+- **Noise reduction and captions** — Optional in-session noise reduction and caption settings configurable per studio
+- **Secure authentication** — JWT-based sessions via NextAuth.js with support for credentials login and Google OAuth
+- **End-to-end encryption** — WebSocket connections authenticated with a signed meeting token before any signaling messages are exchanged
+- **Self-hostable** — Full Docker Compose stack ships in the repository; CI/CD pipelines for all three services are included via GitHub Actions
+
+## Architecture overview
+
+| Service | Technology | Default port |
+|---|---|---|
+| Frontend | Next.js 14, TailwindCSS, Zustand | 3000 |
+| REST API (`audora-api`) | Express.js, Bun runtime | 9000 |
+| Signal server (`audora-signal`) | WebSocket (`ws`), Bun runtime | 8000 |
+| Health check (signal) | Bun HTTP server | 8001 |
+| Database | PostgreSQL 16, Prisma ORM | 5432 |
+
+The frontend communicates with the REST API over HTTP and connects to the signal server over WebSocket for real-time session coordination. The signal server and API both read from and write to the same PostgreSQL database through the shared `packages/database` Prisma client.
+
+## Get started
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Get Audora running locally in under 5 minutes with Bun and Docker.
+  </Card>
+  <Card title="Architecture" icon="diagram-project" href="/architecture">
+    Learn how the frontend, API, and signal server work together.
+  </Card>
+  <Card title="Self-Hosting" icon="server" href="/self-hosting/prerequisites">
+    Deploy Audora on your own infrastructure using Docker Compose.
+  </Card>
+  <Card title="API Reference" icon="code" href="/api-reference/overview">
+    Explore the REST endpoints and WebSocket signaling protocol.
+  </Card>
+</CardGroup>

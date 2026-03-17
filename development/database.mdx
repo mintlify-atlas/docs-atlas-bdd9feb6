@@ -1,0 +1,326 @@
+---
+title: "Database management"
+description: "PostgreSQL database setup, Prisma ORM configuration, and migration workflow."
+---
+
+Audora uses **PostgreSQL 16** as its primary data store, accessed through **Prisma ORM 7** with the `@prisma/adapter-pg` connection adapter. The entire database layer — schema, migrations, generated client, and service functions — lives in the `packages/database` workspace package and is shared by both `audora-api` and `audora-signal`.
+
+## Technology overview
+
+| Component | Details |
+|-----------|---------|
+| Database | PostgreSQL 16 (Docker) |
+| ORM | Prisma 7.5.0 |
+| Connection adapter | `@prisma/adapter-pg` + `pg` 8 |
+| Package name | `@audora/database` |
+| Schema location | `packages/database/prisma/schema.prisma` |
+| Generated client | `packages/database/generated/prisma/` |
+
+## Schema
+
+The Prisma schema uses the `postgresql` provider and generates the client into a local `generated/prisma` directory rather than `node_modules`.
+
+```prisma
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+```
+
+### Models
+
+<Accordion title="User">
+  Represents a registered Audora account. Every user gets exactly one `Studio` (created automatically on registration).
+
+  ```prisma
+  model User {
+    id        String   @id @default(uuid())
+    name      String
+    email     String   @unique
+    password  String?          // null for OAuth accounts
+    image     String?
+    provider  String   @default("credentials")
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    studio Studio? @relation("UserStudio")
+
+    @@index([id])
+  }
+  ```
+
+  | Field | Type | Notes |
+  |-------|------|-------|
+  | `id` | `String` | UUID, primary key |
+  | `name` | `String` | Display name |
+  | `email` | `String` | Unique, used for login |
+  | `password` | `String?` | Nullable — absent for Google OAuth users |
+  | `image` | `String?` | Avatar URL |
+  | `provider` | `String` | `"credentials"` or `"google"` |
+  | `studio` | `Studio?` | One-to-one relation |
+</Accordion>
+
+<Accordion title="Studio">
+  A user's personal recording workspace. Holds all recording settings and owns `Project` records. The `token` field is used by `audora-signal` to authenticate WebSocket room connections.
+
+  ```prisma
+  model Studio {
+    id         String @id @default(uuid())
+    studioSlug String @unique
+    studioName String
+    token      String @unique @default(cuid())
+
+    enableLobby              Boolean         @default(false)
+    enableCaptions           Boolean         @default(false)
+    recordingType            RecordingType   @default(VIDEO_AUDIO)
+    audioSampleRate          AudioSampleRate @default(KHZ_44_1)
+    videoQuality             VideoQuality    @default(STANDARD)
+    countdownBeforeRecording Boolean         @default(false)
+    autoStartOnGuestJoin     Boolean         @default(false)
+    noiseReduction           Boolean         @default(false)
+    pauseUploads             Boolean         @default(false)
+    language                 String          @default("English")
+    createdAt                DateTime        @default(now())
+    updatedAt                DateTime        @updatedAt
+
+    user     User      @relation("UserStudio", fields: [userId], references: [id], onDelete: Cascade)
+    userId   String    @unique
+    projects Project[] @relation("StudioProject")
+
+    @@index([id, userId, studioSlug])
+  }
+  ```
+
+  | Field | Type | Notes |
+  |-------|------|-------|
+  | `studioSlug` | `String` | URL-safe unique identifier |
+  | `token` | `String` | cuid, used for WebSocket auth |
+  | `recordingType` | `RecordingType` | `VIDEO_AUDIO` or `AUDIO_ONLY` |
+  | `audioSampleRate` | `AudioSampleRate` | `KHZ_44_1` or `KHZ_48` |
+  | `videoQuality` | `VideoQuality` | `STANDARD` or `ADVANCED` |
+  | `userId` | `String` | Unique FK → `User.id` (cascade delete) |
+</Accordion>
+
+<Accordion title="Project">
+  A recording session container inside a studio. A project holds one or more `Track` records.
+
+  ```prisma
+  model Project {
+    id        String   @id @default(uuid())
+    title     String
+    studioId  String
+    createdAt DateTime @default(now())
+
+    studio Studio  @relation("StudioProject", fields: [studioId], references: [id], onDelete: Cascade)
+    tracks Track[] @relation("ProjectTrack")
+
+    @@index([id, studioId])
+  }
+  ```
+
+  Deleting a `Studio` cascades to its `Project` records.
+</Accordion>
+
+<Accordion title="Track">
+  A single participant's audio/video stream within a project. After processing, the `mergedVideoUrl` points to the composited output.
+
+  ```prisma
+  model Track {
+    id             String   @id @default(uuid())
+    name           String?
+    projectId      String
+    mergedVideoUrl String?  // populated after server-side merge
+    createdAt      DateTime @default(now())
+
+    project    Project     @relation("ProjectTrack", fields: [projectId], references: [id])
+    recordings Recording[] @relation("RecordingTrack")
+
+    @@index([id, projectId])
+  }
+  ```
+</Accordion>
+
+<Accordion title="Recording">
+  An individual take stored against a track. Resolution defaults to `1280x720` and thumbnail to a placeholder URL until the upload pipeline populates them.
+
+  ```prisma
+  model Recording {
+    id           String          @id @default(uuid())
+    trackId      String
+    displayName  String
+    videoUrl     String?
+    duration     Int?            // seconds
+    resolution   String?         @default("1280x720")
+    thumbnailUrl String?         @default("https://via.placeholder.com/150")
+    status       RecordingStatus @default(RECORDING)
+    createdAt    DateTime        @default(now())
+
+    track Track @relation("RecordingTrack", fields: [trackId], references: [id])
+
+    @@index([id, trackId])
+  }
+  ```
+
+  | Field | Type | Notes |
+  |-------|------|-------|
+  | `displayName` | `String` | Human-readable label (e.g. `"Alice - Take 1"`) |
+  | `videoUrl` | `String?` | S3 object URL, set after upload |
+  | `duration` | `Int?` | Length in seconds |
+  | `resolution` | `String?` | e.g. `"1920x1080"` |
+  | `status` | `RecordingStatus` | Lifecycle state |
+</Accordion>
+
+### Enums
+
+| Enum | Values | Description |
+|------|--------|-------------|
+| `RecordingType` | `VIDEO_AUDIO`, `AUDIO_ONLY` | Whether video is captured alongside audio |
+| `AudioSampleRate` | `KHZ_44_1`, `KHZ_48` | 44.1 kHz (CD quality) or 48 kHz (broadcast standard) |
+| `VideoQuality` | `STANDARD`, `ADVANCED` | Controls resolution/bitrate targets |
+| `RecordingStatus` | `RECORDING`, `MERGING`, `COMPLETED`, `FAILED` | Full lifecycle of a recording take |
+
+### Entity relationships
+
+```text
+User
+ └─── Studio (1:1, cascade delete)
+       └─── Project[] (1:N, cascade delete)
+             └─── Track[] (1:N)
+                   └─── Recording[] (1:N)
+```
+
+## Database scripts
+
+All database commands are available from the **repo root**. They delegate to the `@audora/database` package via Turborepo.
+
+| Script | Command | Description |
+|--------|---------|-------------|
+| `bun run db:up` | `docker compose up -d database` | Start the PostgreSQL container |
+| `bun run db:down` | `docker compose down database` | Stop the PostgreSQL container |
+| `bun run db:generate` | `bunx prisma generate` | Regenerate the Prisma client from schema |
+| `bun run db:deploy` | `prisma migrate deploy && db:generate` | Apply all pending migrations, then regenerate client |
+| `bun run db:migrate` | `bun prisma migrate dev` | Create a new migration and apply it (dev only) |
+| `bun run db:reset` | `bun prisma migrate reset` | Drop DB, re-apply all migrations from scratch |
+| `bun run db:seed` | `bun prisma/seed.ts` | Populate the database with sample data |
+| `bun run db:studio` | `bunx prisma studio` | Open Prisma Studio in the browser |
+
+## Migration workflow
+
+<Steps>
+  <Step title="Edit the schema">
+    Modify `packages/database/prisma/schema.prisma` with your changes (new model, field, relation, or enum).
+  </Step>
+  <Step title="Create and apply the migration">
+    Run `db:migrate` from the repo root. Prisma compares the schema to the current database state, generates a SQL migration file under `prisma/migrations/`, and applies it immediately.
+
+    ```bash
+    bun run db:migrate
+    ```
+
+    Prisma will prompt you for a migration name (e.g. `add_caption_language_field`).
+  </Step>
+  <Step title="Regenerate the Prisma client">
+    `db:migrate` calls `prisma migrate dev` which also regenerates the client automatically. If you only changed the schema without a migration, run:
+
+    ```bash
+    bun run db:generate
+    ```
+  </Step>
+  <Step title="Deploy to production">
+    In CI and production, use `db:deploy` instead of `db:migrate`. It applies already-created migration files without prompting.
+
+    ```bash
+    bun run db:deploy
+    ```
+
+    The `start:api` and `start:signal` Turborepo tasks depend on `^db:deploy`, so migrations always run before the servers start.
+  </Step>
+</Steps>
+
+<Warning>
+  Never run `db:migrate` in production. It can auto-create a shadow database and prompt for input. Use `db:deploy` in all non-development environments.
+</Warning>
+
+## Prisma Studio
+
+Prisma Studio is a browser-based GUI for browsing and editing database records.
+
+```bash
+bun run db:studio
+```
+
+This opens `http://localhost:5555` with a visual table editor for every model in the schema. Useful for inspecting seed data, debugging queries, and manually editing records during development.
+
+<Note>
+  Prisma Studio requires `DATABASE_URL` to be set in your environment or `.env` file.
+</Note>
+
+## Seed script
+
+The seed script at `packages/database/prisma/seed.ts` creates a realistic dataset that mirrors the exact shape of data created by the registration flow.
+
+**Seed users created:**
+
+| Name | Email | Password |
+|------|-------|----------|
+| Alice Johnson | `alice@audora.com` | `Password123!` |
+| Bob Smith | `bob@audora.com` | `Password123!` |
+
+For each user the seed script:
+1. Deletes any existing user with the same email (idempotent — safe to re-run)
+2. Hashes the password with bcrypt (cost factor 10) using `Bun.password.hash`
+3. Creates the `User` record via `createUser`
+4. Derives the studio name using the same logic as the registration controller: `"${name.toLowerCase().replace(/\s+/g, '-')}'s-studio"`
+5. Creates the `Studio` via `createStudioService` with default settings
+6. Creates `Project`, `Track`, and `Recording` records to produce a fully navigable demo dataset
+
+**Sample projects seeded:**
+
+| User | Project | Track | Recordings |
+|------|---------|-------|------------|
+| Alice | Podcast Episode 1 | Main Recording | Alice - Take 1 (1823s), Alice - Take 2 (1956s) |
+| Alice | Interview Session | Interview Audio | Alice Interview (3612s, 1920×1080) |
+| Bob | Weekly Standup | Standup Recording | Bob - Standup (612s) |
+| Bob | Product Demo | Demo Walkthrough | Bob Demo - Take 1 (2741s), Bob Demo - Take 2 (2834s, 1920×1080) |
+
+To run the seed:
+
+```bash
+bun run db:seed
+```
+
+## Importing database services
+
+The `@audora/database` package uses package `exports` to expose service modules as separate entry points. Import them by service domain:
+
+```ts
+import { createUser, getUserByEmail } from "@audora/database/userServices";
+import { createStudioService } from "@audora/database/studioServices";
+import { createProjectService } from "@audora/database/projectServices";
+import { createTrackService } from "@audora/database/trackServices";
+import { createRecordingService } from "@audora/database/recordingServices";
+```
+
+<Tip>
+  Because `@audora/database` is a private workspace package, Bun resolves it by the `exports` map at build time — no publishing step is needed.
+</Tip>
+
+## Environment variable
+
+`DATABASE_URL` must be set as a standard PostgreSQL connection string:
+
+```bash
+DATABASE_URL="postgresql://USER:PASSWORD@HOST:PORT/DATABASE"
+```
+
+**Local development example (Docker Compose default):**
+
+```bash
+DATABASE_URL="postgresql://postgres:postgres@localhost:5432/audora"
+```
+
+Set this in the root `.env` file. All Turborepo `db:*` tasks declare `DATABASE_URL` in their `env` list, so Turborepo includes it in the cache fingerprint and re-runs tasks when the connection string changes.

@@ -1,0 +1,88 @@
+---
+title: "Authentication"
+description: "How Audora authenticates API requests using JWT bearer tokens."
+---
+
+The Audora API uses JSON Web Tokens (JWT) for authentication. Tokens are short-lived and must be included in the `Authorization` header of every protected request.
+
+## Obtaining a token
+
+Call one of the auth endpoints to receive an access token:
+
+- `POST /auth/register` — create a new account and receive a token
+- `POST /auth/login` — sign in with email and password
+- `POST /auth/google` — sign in or register with a Google account
+
+All three endpoints return an `accessToken` field in the response body.
+
+## Token format
+
+Access tokens are standard JWTs signed with the `NEXTAUTH_SECRET` environment variable. The payload for API tokens contains a single claim:
+
+```json
+{
+  "id": "<user-uuid>"
+}
+```
+
+Meeting tokens (used for WebSocket sessions) carry a richer payload — see the [meetings](/api-reference/meetings) page.
+
+## Token expiration
+
+| Token type | Expires in |
+|---|---|
+| API access token | 1 day |
+| Meeting (WebSocket) token | 1 hour |
+
+## Passing the token
+
+Include the token as a `Bearer` value in the `Authorization` header:
+
+```bash
+Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+```
+
+The middleware also accepts the raw token without the `Bearer ` prefix, but using the `Bearer` scheme is recommended.
+
+## Protected vs unprotected endpoints
+
+The `auth` middleware is applied at the router level for most routes. The table below summarizes which routers require a valid token.
+
+| Router | Auth required |
+|---|---|
+| `/auth/*` | No |
+| `/profile/*` | Yes |
+| `/studio/*` | Yes |
+| `/project/*` | Yes |
+| `/meeting/*` | No |
+| `/recording/*` | No |
+| `/track/*` | No (not yet enforced) |
+
+<Note>
+The `/meeting/generate-token` endpoint does not require an API bearer token, but it validates a `studioToken` for guests. Hosts are identified by matching the `userId` against the studio owner.
+</Note>
+
+## Error responses
+
+When authentication fails, the API returns `401 Unauthorized`:
+
+```json
+{ "message": "Access Denied: No token provided" }
+{ "message": "Access Denied: No token after Bearer" }
+{ "message": "Invalid or expired token" }
+{ "message": "Authentication Failed" }
+```
+
+## Rate limiting on auth endpoints
+
+All three auth endpoints (`/auth/register`, `/auth/login`, `/auth/google`) share the `authLimiter`:
+
+- **Window:** 15 minutes
+- **Max requests:** 5 failed attempts
+- **Successful requests are not counted** against the limit
+
+Once the limit is hit, the client receives:
+
+```json
+{ "error": "Too many login attempts. Try again in 15 minutes." }
+```

@@ -1,0 +1,137 @@
+---
+title: "Studios"
+description: "Create and configure your recording studio with Audora's studio management system."
+---
+
+A **Studio** is the top-level container in Audora, tied one-to-one with a user account. Every project, track, and recording lives under a studio. Each studio has a unique slug used to identify it across the platform — in meeting URLs, API calls, and the WebSocket signaling server.
+
+When you create a studio, Audora generates:
+- A `studioSlug` — the URL-safe identifier for your studio (e.g., `my-podcast-studio`)
+- A `token` — a unique credential used for meeting authentication
+
+<Note>
+Each user account can own exactly one studio at a time. To create a new studio you must delete the existing one first.
+</Note>
+
+## Creating a studio
+
+<Steps>
+  <Step title="Send a POST request to create the studio">
+    Call `POST /studio/create` with the desired studio name. The request must include a valid session token (JWT-based auth middleware is applied to all studio routes).
+
+    ```bash
+    curl -X POST https://api.audora.app/studio/create \
+      -H "Authorization: Bearer <session_token>" \
+      -H "Content-Type: application/json" \
+      -d '{"studioName": "My Podcast Studio"}'
+    ```
+  </Step>
+  <Step title="Receive the studio object">
+    On success the API returns the full studio record including the auto-generated `studioSlug` and `token`.
+
+    ```json
+    {
+      "success": true,
+      "message": "Studio created successfully",
+      "studio": {
+        "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+        "studioSlug": "my-podcast-studio",
+        "studioName": "My Podcast Studio",
+        "token": "clxyz1234...",
+        "enableLobby": false,
+        "enableCaptions": false,
+        "recordingType": "VIDEO_AUDIO",
+        "audioSampleRate": "KHZ_44_1",
+        "videoQuality": "STANDARD",
+        "countdownBeforeRecording": false,
+        "autoStartOnGuestJoin": false,
+        "noiseReduction": false,
+        "pauseUploads": false,
+        "language": "English"
+      }
+    }
+    ```
+  </Step>
+</Steps>
+
+## Studio API routes
+
+All studio routes require authentication via the `auth` middleware.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/studio/create` | Create a new studio for the authenticated user |
+| `GET` | `/studio/get` | Fetch the authenticated user's studio |
+| `PUT` | `/studio/update` | Update the studio name |
+| `DELETE` | `/studio/delete` | Delete the studio and all its data |
+| `POST` | `/studio/update-setting` | Update a single studio setting by name |
+
+### Updating a setting
+
+Individual settings can be toggled without sending the full studio object. Pass `studioId`, `settingName`, and `settingValue`:
+
+```bash
+curl -X POST https://api.audora.app/studio/update-setting \
+  -H "Authorization: Bearer <session_token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "studioId": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
+    "settingName": "noiseReduction",
+    "settingValue": true
+  }'
+```
+
+The endpoint verifies that the `studioId` belongs to the authenticated user before applying the update.
+
+## Studio settings
+
+All settings are stored on the `Studio` model in the database. They are split into two logical groups in the frontend store: general settings and recording settings.
+
+### General settings
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `studioName` | `string` | — | Human-readable display name |
+| `studioSlug` | `string` | Auto-generated | URL-safe unique identifier |
+| `enableLobby` | `boolean` | `false` | Hold guests in a waiting room before they join the live session |
+| `enableCaptions` | `boolean` | `false` | Enable live caption generation during recording |
+| `language` | `string` | `"English"` | Language used for captions and transcription |
+
+### Recording settings
+
+| Setting | Type | Default | Options | Description |
+|---------|------|---------|---------|-------------|
+| `recordingType` | `RecordingType` | `VIDEO_AUDIO` | `VIDEO_AUDIO`, `AUDIO_ONLY` | Whether to capture video alongside audio |
+| `audioSampleRate` | `AudioSampleRate` | `KHZ_44_1` | `KHZ_44_1`, `KHZ_48` | Audio sample rate in kHz |
+| `videoQuality` | `VideoQuality` | `STANDARD` | `STANDARD`, `ADVANCED` | Target video quality tier |
+| `countdownBeforeRecording` | `boolean` | `false` | — | Show a countdown timer before recording starts |
+| `autoStartOnGuestJoin` | `boolean` | `false` | — | Automatically begin recording when the first guest joins |
+| `noiseReduction` | `boolean` | `false` | — | Apply noise suppression to the audio track |
+| `pauseUploads` | `boolean` | `false` | — | Pause chunk uploads while recording (upload after session ends) |
+
+<Tip>
+Set `pauseUploads: true` if participants are on unstable internet connections. Chunks are held locally and uploaded in full after the session ends.
+</Tip>
+
+## Studio token
+
+Every studio has a `token` field (a unique `cuid`) that is used as part of JWT generation for meeting authentication. When a participant joins a studio session, the server issues a short-lived meeting JWT signed with the application secret. That JWT contains the `studioSlug` and `participantRole`, which are validated by the WebSocket signaling server on every connection.
+
+The token itself is not transmitted to participants — it is used server-side only when issuing meeting JWTs.
+
+```typescript
+// MeetingTokenPayload validated by the signal server on every WebSocket connection
+interface MeetingTokenPayload {
+  studioId: string;
+  studioSlug: string;    // identifies the room
+  roomId: string;
+  userId: string;
+  participantId: string;
+  participantRole: 'host' | 'guest';  // enforces role-based permissions
+  recordable: boolean;
+}
+```
+
+<Warning>
+Deleting a studio is irreversible. All projects, tracks, and recordings associated with the studio are also deleted (cascade delete).
+</Warning>

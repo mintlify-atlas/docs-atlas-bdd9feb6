@@ -1,0 +1,186 @@
+---
+title: "CI/CD pipelines"
+description: "Automated deployment with GitHub Actions for all three Audora services."
+---
+
+Audora includes three GitHub Actions workflows in `.github/workflows/` that build Docker images, push them to Docker Hub, and deploy them to a remote VM over SSH. Each workflow is scoped to changes in its corresponding service.
+
+## Overview
+
+| Workflow file | Service | Trigger path |
+|---|---|---|
+| `cd_api.yml` | `audora-api` (Express REST API) | `apps/audora-api/**`, `packages/**` |
+| `cd_frontend.yml` | `audora-frontend` (Next.js) | `apps/audora-frontend/**`, `packages/**` |
+| `cd_signal.yml` | `audora-signal` (WebSocket server) | `apps/audora-signal/**`, `packages/**` |
+
+All three workflows trigger on pushes to the `production` branch.
+
+<Note>
+  The `production` branch is separate from `main`. Merge or push to `production` to trigger a deployment. This gives you a stable `main` branch for development and an explicit promotion step for releases.
+</Note>
+
+## Pipeline: `cd_api.yml` — API deployment
+
+**Triggers:** Push to `production` when files under `apps/audora-api/**`, `packages/**`, or `.github/workflows/cd_api.yml` change.
+
+**Steps:**
+1. Check out the repository.
+2. Log in to Docker Hub using `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+3. Build `docker/backend.prod.Dockerfile` and push two tags to Docker Hub:
+   - `<username>/audora-api:<git-sha>` — immutable, pinned to the commit
+   - `<username>/audora-api:latest` — mutable, always points to the most recent build
+4. SSH into the deployment VM and:
+   - Pull the `latest` image.
+   - Stop and remove any existing `audora-api` container.
+   - Start a new container with production environment variables injected from GitHub secrets.
+   - Prune Docker images older than 24 hours.
+
+```yaml
+- name: Deploy to VM
+  uses: appleboy/ssh-action@v1.2.0
+  with:
+    host: ${{ secrets.HOST_IP }}
+    username: ubuntu
+    key: ${{ secrets.SSH_PRIVATE_KEY }}
+    port: 22
+    script: |
+      sudo docker pull ${{ secrets.DOCKERHUB_USERNAME }}/audora-api:latest
+
+      if sudo docker ps -a --format '{{.Names}}' | grep -q "^audora-api$"; then
+        sudo docker stop audora-api
+        sudo docker rm audora-api
+      fi
+
+      sudo docker run -d \
+        --name audora-api \
+        -e NODE_ENV=production \
+        -e DATABASE_URL="${{ secrets.DATABASE_URL }}" \
+        -e FRONTEND_URL="${{ secrets.FRONTEND_URL }}" \
+        -e PORT=9000 \
+        -e NEXTAUTH_SECRET="${{ secrets.NEXTAUTH_SECRET }}" \
+        -p 9000:9000 \
+        --restart always \
+        ${{ secrets.DOCKERHUB_USERNAME }}/audora-api:latest
+```
+
+## Pipeline: `cd_frontend.yml` — Frontend deployment
+
+**Triggers:** Push to `production` when files under `apps/audora-frontend/**`, `packages/**`, or `.github/workflows/cd_frontend.yml` change.
+
+**Steps:**
+1. Check out the repository.
+2. Log in to Docker Hub.
+3. Build `docker/frontend.prod.Dockerfile` with `NEXT_PUBLIC_SITE_URL` and `NEXT_PUBLIC_NEXTAUTH_URL` passed as build args (these are baked into the Next.js bundle at build time).
+4. Push the image with both a `<git-sha>` tag and `latest`.
+
+<Note>
+  The VM deployment step in `cd_frontend.yml` is currently commented out. The workflow builds and pushes the image to Docker Hub but does not auto-deploy to the VM. Run the deployment manually on your server after the image is pushed:
+
+  ```bash
+  docker pull <your-username>/audora-frontend:latest
+  docker stop audora-frontend && docker rm audora-frontend
+  docker run -d --name audora-frontend -p 3000:3000 --restart always <your-username>/audora-frontend:latest
+  ```
+</Note>
+
+## Pipeline: `cd_signal.yml` — Signal server deployment
+
+**Triggers:** Push to `production` when files under `apps/audora-signal/**`, `packages/**`, or `.github/workflows/cd_signal.yml` change.
+
+**Steps:**
+1. Check out the repository.
+2. Log in to Docker Hub.
+3. Build `docker/signal.prod.Dockerfile` and push with `<git-sha>` and `latest` tags.
+4. SSH into the VM and:
+   - Pull the `latest` image.
+   - Stop and remove any existing `audora-signal` container.
+   - Start a new container with `NEXTAUTH_SECRET` and `DATABASE_URL` injected from secrets.
+   - Prune Docker images older than 24 hours.
+
+## Required GitHub secrets
+
+Before the workflows can run, configure the following secrets in your GitHub repository under **Settings → Secrets and variables → Actions**.
+
+| Secret | Used by | Description |
+|---|---|---|
+| `DOCKERHUB_USERNAME` | All pipelines | Your Docker Hub username. |
+| `DOCKERHUB_TOKEN` | All pipelines | Docker Hub access token (not your password). Generate at [hub.docker.com/settings/security](https://hub.docker.com/settings/security). |
+| `HOST_IP` | `cd_api`, `cd_signal` | Public IP address or hostname of your deployment VM. |
+| `SSH_PRIVATE_KEY` | `cd_api`, `cd_signal` | Private SSH key for the `ubuntu` user on the VM. Paste the full contents of the key, including headers. |
+| `DATABASE_URL` | `cd_api`, `cd_signal` | Full PostgreSQL connection string for the production database. |
+| `NEXTAUTH_SECRET` | `cd_api`, `cd_signal` | Shared secret for JWT session verification. Must match across all services. |
+| `FRONTEND_URL` | `cd_api` | Public URL of the frontend, used for CORS configuration. |
+| `NEXT_PUBLIC_SITE_URL` | `cd_frontend` | Public URL of the frontend, baked into the Next.js bundle at build time. |
+| `NEXT_PUBLIC_NEXTAUTH_URL` | `cd_frontend` | NextAuth canonical URL, baked into the Next.js bundle at build time. |
+
+### Adding secrets to your repository
+
+<Steps>
+  <Step title="Open your repository settings">
+    Navigate to your GitHub repository, then go to **Settings → Secrets and variables → Actions**.
+  </Step>
+
+  <Step title="Create each secret">
+    Click **New repository secret**, enter the secret name exactly as shown in the table above, paste the value, and click **Add secret**.
+  </Step>
+
+  <Step title="Verify the workflow can read the secrets">
+    Push a small change to the `production` branch and check the **Actions** tab to confirm the workflow runs without authentication errors.
+  </Step>
+</Steps>
+
+## Manual deployment
+
+If you prefer not to use GitHub Actions, you can deploy manually using Docker Compose on your server:
+
+<Steps>
+  <Step title="SSH into your server">
+    ```bash
+    ssh ubuntu@your-server-ip
+    ```
+  </Step>
+
+  <Step title="Clone the repository (first time only)">
+    ```bash
+    git clone https://github.com/NarsiBhati-Dev/audora.git
+    cd audora
+    ```
+  </Step>
+
+  <Step title="Pull the latest changes">
+    ```bash
+    git pull origin production
+    ```
+  </Step>
+
+  <Step title="Ensure your .env is configured">
+    Verify that `.env` exists and contains all required production values. See [Environment variables](/self-hosting/environment-variables) for the full reference.
+  </Step>
+
+  <Step title="Rebuild and restart all services">
+    ```bash
+    docker compose down
+    docker compose build --no-cache
+    docker compose up -d
+    ```
+  </Step>
+
+  <Step title="Verify services are healthy">
+    ```bash
+    docker compose ps
+    docker compose logs -f
+    ```
+  </Step>
+</Steps>
+
+## Nginx reverse proxy
+
+The repository includes a production Nginx configuration in `nginx-conf/nginx-prod.conf` that routes traffic to each service by subdomain:
+
+| Domain | Proxies to | Notes |
+|---|---|---|
+| `audora.xyz` / `www.audora.xyz` | `localhost:3000` | Frontend; static assets cached for 7 days |
+| `api.audora.xyz` | `localhost:9000` | REST API |
+| `signal.audora.xyz` | `localhost:8000` | WebSocket; `proxy_read_timeout` set to 1800s to keep long-lived connections alive |
+
+Replace the domain names in `nginx-prod.conf` with your own before deploying Nginx. Use [Certbot](https://certbot.eff.org/) or another ACME client to add HTTPS.

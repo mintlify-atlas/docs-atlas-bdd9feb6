@@ -1,0 +1,122 @@
+---
+title: "Projects & Tracks"
+description: "Organize recordings into projects and tracks for multi-participant sessions."
+---
+
+Audora uses a three-level hierarchy to organise session content:
+
+```
+Studio
+└── Project  (one per recording session)
+    └── Track  (one per participant)
+        └── Recording  (chunks merged into a final file)
+```
+
+## Projects
+
+A **Project** represents a single recording session — for example, one episode of a podcast. It belongs to a Studio and holds all the tracks captured during that session.
+
+Projects have the following fields:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `string` (UUID) | Unique identifier |
+| `title` | `string` | Display name for the session |
+| `studioId` | `string` | The parent studio |
+| `createdAt` | `DateTime` | Creation timestamp |
+
+## Tracks
+
+A **Track** is created for each participant in a project. When a guest joins and recording begins, a track is allocated to capture their individual audio/video stream. After post-processing, the track holds the merged output URL.
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `id` | `string` (UUID) | Unique identifier |
+| `name` | `string?` | Optional display name |
+| `projectId` | `string` | The parent project |
+| `mergedVideoUrl` | `string?` | URL of the final merged video file (set after processing) |
+| `createdAt` | `DateTime` | Creation timestamp |
+
+## Recordings
+
+A **Recording** is a single captured media file attached to a track. Its `status` field tracks where it is in the processing pipeline.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `id` | `string` (UUID) | — | Unique identifier |
+| `trackId` | `string` | — | Parent track |
+| `displayName` | `string` | — | Participant display name at time of recording |
+| `videoUrl` | `string?` | `null` | URL to the raw uploaded recording |
+| `duration` | `int?` | `null` | Duration in seconds |
+| `resolution` | `string?` | `"1280x720"` | Video resolution (width×height) |
+| `thumbnailUrl` | `string?` | Placeholder image | URL for the recording thumbnail |
+| `status` | `RecordingStatus` | `RECORDING` | Current pipeline status |
+| `createdAt` | `DateTime` | — | Creation timestamp |
+
+### Recording statuses
+
+| Status | Description |
+|--------|-------------|
+| `RECORDING` | Chunks are actively being captured and uploaded by the participant's browser |
+| `MERGING` | The server is combining uploaded chunks into a single file via FFmpeg |
+| `COMPLETED` | Processing finished; `videoUrl` and `thumbnailUrl` are available |
+| `FAILED` | Processing failed; inspect server logs for the specific error |
+
+## Project API routes
+
+All project routes require authentication.
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/project/create` | Create a new project under a studio |
+| `GET` | `/project/get/:projectId` | Fetch a single project by ID |
+| `GET` | `/project/get-all/:studioId` | List all projects for a studio (paginated) |
+| `PUT` | `/project/update/:projectId` | Rename a project |
+| `DELETE` | `/project/delete/:projectId` | Delete a project and all its tracks |
+
+### Pagination
+
+`GET /project/get-all/:studioId` resolves the studio by `studioSlug` query parameter and accepts a `page` query parameter for cursor-based pagination:
+
+```bash
+GET /project/get-all/my-studio-id?studioSlug=my-podcast-studio&page=1
+```
+
+## Track API routes
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/track/create` | Create a track inside a project |
+
+The `createTrack` endpoint requires `title`, `projectId`, and `trackType` in the request body.
+
+## Typical user workflow
+
+<Steps>
+  <Step title="Create a project">
+    Before a session begins, the host creates a project in their studio with a descriptive title.
+
+    ```bash
+    curl -X POST https://api.audora.app/project/create \
+      -H "Authorization: Bearer <session_token>" \
+      -H "Content-Type: application/json" \
+      -d '{"title": "Episode 42 — Deep Dive", "studioId": "<studio_id>"}'
+    ```
+  </Step>
+  <Step title="Participants join the session">
+    The host and guests join via the studio's meeting URL. The signaling server assigns each participant a `socketId` and associates the room with the project via a `project-id` message.
+  </Step>
+  <Step title="Recording starts">
+    Each participant's browser starts the `MediaRecorder` and uploads chunks to `POST /recording/chunks`. The server creates a `Recording` record per participant with status `RECORDING`.
+  </Step>
+  <Step title="Session ends and processing begins">
+    When the host ends the meeting, the server transitions each recording to `MERGING`. FFmpeg combines the uploaded chunks into a single file. On completion, `status` becomes `COMPLETED` and `videoUrl` is populated.
+  </Step>
+  <Step title="Review the processed tracks">
+    Each `Track.mergedVideoUrl` points to the final media file. The host can download or share individual tracks from the project dashboard.
+  </Step>
+</Steps>
+
+<Info>
+The room state on the signal server stores the active `projectId` and `trackId`. When a new participant joins mid-session, they receive these IDs via the `room:ready` message so their client can associate uploads with the correct database records.
+</Info>

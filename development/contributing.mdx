@@ -1,0 +1,222 @@
+---
+title: "Contributing"
+description: "How to contribute to Audora — code style, pull request process, and community guidelines."
+---
+
+Contributions to Audora are welcome. This page explains how to set up a development environment, follow the project's coding conventions, and submit changes for review.
+
+## Getting started
+
+<Steps>
+  <Step title="Fork and clone">
+    Fork the repository on GitHub, then clone your fork:
+
+    ```bash
+    git clone https://github.com/<your-username>/audora.git
+    cd audora
+    ```
+  </Step>
+  <Step title="Install dependencies">
+    Audora uses **Bun** as its package manager. Install all workspace dependencies from the repo root:
+
+    ```bash
+    bun install
+    ```
+
+    This installs dependencies for every app and package in the monorepo in a single pass.
+  </Step>
+  <Step title="Configure environment variables">
+    Copy the example environment file and fill in the required values:
+
+    ```bash
+    cp .env.example .env
+    ```
+
+    At minimum you need `DATABASE_URL` set to a running PostgreSQL instance. See [Database management](/development/database) for the full connection string format.
+  </Step>
+  <Step title="Start the database">
+    Spin up the PostgreSQL container with Docker Compose:
+
+    ```bash
+    bun run db:up
+    ```
+
+    Then apply migrations and seed sample data:
+
+    ```bash
+    bun run db:deploy
+    bun run db:seed
+    ```
+  </Step>
+  <Step title="Start the development servers">
+    Start all apps concurrently with Turborepo:
+
+    ```bash
+    bun run dev
+    ```
+
+    Or run a single app:
+
+    ```bash
+    turbo run dev --filter=audora-frontend
+    ```
+  </Step>
+</Steps>
+
+## Development workflow
+
+### Branch naming
+
+Create a dedicated branch for every change. Use a short, descriptive prefix:
+
+| Prefix | When to use |
+|--------|-------------|
+| `feature/` | New functionality |
+| `fix/` | Bug fixes |
+| `refactor/` | Code restructuring without behaviour change |
+| `docs/` | Documentation updates |
+| `chore/` | Build scripts, dependency updates |
+
+```bash
+git checkout -b feature/studio-captions
+```
+
+### Commit messages
+
+Write commit messages in the imperative mood with a concise subject line:
+
+```
+Add caption toggle to studio settings
+
+Exposes the enableCaptions field from the Studio model as a
+toggleable setting in the dashboard UI. Zod validation is
+applied via UpdateStudioSettingSchema.
+```
+
+- Keep the subject line under 72 characters
+- Separate subject from body with a blank line
+- Reference issue numbers in the body when applicable (`Closes #42`)
+
+## Code quality
+
+Audora enforces code quality through three automated tools that run across the entire monorepo via Turborepo.
+
+<CardGroup cols={3}>
+  <Card title="ESLint" icon="shield-check">
+    Catches bugs and enforces patterns. Config in `@audora/eslint-config` extends `typescript-eslint`, `eslint-config-prettier`, and `eslint-plugin-turbo`.
+  </Card>
+  <Card title="Prettier" icon="paintbrush">
+    Enforces consistent formatting for `.ts`, `.tsx`, and `.md` files. Config is at the repo root.
+  </Card>
+  <Card title="TypeScript" icon="code">
+    Strict type checking with `noUncheckedIndexedAccess` and `isolatedModules` enabled across all packages.
+  </Card>
+</CardGroup>
+
+### Running the checks
+
+```bash
+# Lint all packages (ESLint via Turborepo)
+bun run lint
+
+# Format all files (Prettier)
+bun run format
+
+# Type-check all packages (tsc --noEmit via Turborepo)
+bun run check-types
+```
+
+<Note>
+  All three checks run with zero tolerance for errors. ESLint is configured with `--max-warnings 0` in every app, meaning warnings are treated as errors.
+</Note>
+
+To run a check for a single package:
+
+```bash
+turbo run lint --filter=audora-api
+turbo run check-types --filter=audora-frontend
+```
+
+### ESLint rules of note
+
+| Rule | Severity | Detail |
+|------|----------|--------|
+| `turbo/no-undeclared-env-vars` | Warn | All env vars used in a task must be declared in `turbo.json` |
+| `@typescript-eslint/no-unused-vars` | Warn | Ignored for `_`-prefixed identifiers |
+| `eslint-config-prettier` | — | Disables all formatting rules that conflict with Prettier |
+
+## Pull request process
+
+<Steps>
+  <Step title="Ensure all checks pass">
+    Before opening a PR, verify that lint, format, and type checks all pass locally:
+
+    ```bash
+    bun run lint && bun run check-types
+    ```
+  </Step>
+  <Step title="Push your branch">
+    ```bash
+    git push origin feature/studio-captions
+    ```
+  </Step>
+  <Step title="Open the pull request">
+    Open a PR against the `main` branch on GitHub. Include:
+    - A clear description of what the change does and why
+    - Steps to test or reproduce the behaviour
+    - Screenshots or recordings for UI changes
+    - Reference to any related issues (`Closes #42`)
+  </Step>
+  <Step title="Address review feedback">
+    Push additional commits to the same branch to address reviewer comments. Avoid force-pushing to a branch that is under active review.
+  </Step>
+  <Step title="Merge">
+    A maintainer will merge the PR once it is approved. Squash merges are preferred to keep the commit history clean.
+  </Step>
+</Steps>
+
+## Reporting issues
+
+Before opening a new issue, search existing issues to avoid duplicates.
+
+When filing a bug report, include:
+- A minimal reproduction (steps to reproduce)
+- Expected vs. actual behaviour
+- Environment details: OS, Bun version, Node version, browser (if frontend)
+- Relevant logs or error messages
+
+For feature requests, describe the use case and the problem it solves rather than jumping straight to a proposed solution.
+
+## Code of conduct
+
+Audora follows a [Contributor Covenant v2.0](https://www.contributor-covenant.org/version/2/0/code_of_conduct.html)-based Code of Conduct. Participation in the project means agreeing to its terms.
+
+**Core values:**
+
+<CardGroup cols={2}>
+  <Card title="Inclusivity" icon="users">
+    Everyone is welcome regardless of background or experience level.
+  </Card>
+  <Card title="Respect" icon="handshake">
+    Treat all community members with dignity. Accept constructive criticism gracefully.
+  </Card>
+  <Card title="Collaboration" icon="git-branch">
+    Share knowledge, give credit, and be open to different perspectives.
+  </Card>
+  <Card title="Constructive feedback" icon="message-square">
+    Provide helpful, specific feedback. Focus on solutions, not problems.
+  </Card>
+</CardGroup>
+
+**Unacceptable behaviour includes:**
+- Harassment, discrimination, or offensive comments related to personal characteristics
+- Unwelcome sexual attention or advances
+- Trolling, insulting, or derogatory remarks
+- Publishing others' private information without permission
+- Deliberate misrepresentation of facts or manipulation of community decisions
+
+**Enforcement:** Violations can be reported to the project maintainers at `narsibahti2000@gmail.com`. Depending on severity, consequences range from a private warning to permanent removal from the project.
+
+<Info>
+  The full Code of Conduct is in [`CODE_OF_CONDUCT.md`](https://github.com/narsibhati-dev/audora/blob/main/CODE_OF_CONDUCT.md) at the repository root.
+</Info>

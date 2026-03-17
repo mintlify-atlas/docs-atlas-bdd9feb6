@@ -1,0 +1,210 @@
+---
+title: "Project endpoints"
+description: "Manage recording projects within a studio."
+---
+
+All project endpoints require a valid bearer token. Projects belong to a studio and contain one or more tracks.
+
+---
+
+## Create project
+
+`POST /project/create`
+
+Create a new project inside an existing studio.
+
+### Request body
+
+<ParamField body="title" type="string" required>
+  Display title for the project.
+</ParamField>
+
+<ParamField body="studioId" type="string" required>
+  UUID of the studio that will own this project.
+</ParamField>
+
+### Response
+
+**`201 Created`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Project created successfully"`.</ResponseField>
+<ResponseField name="data" type="object">
+  <Expandable title="project properties">
+    <ResponseField name="id" type="string">UUID of the project.</ResponseField>
+    <ResponseField name="title" type="string">Project title.</ResponseField>
+    <ResponseField name="studioId" type="string">Parent studio UUID.</ResponseField>
+    <ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+**Error codes:** `400` (missing title or studioId), `500`
+
+<CodeGroup>
+
+```bash Create project
+curl --request POST \
+  --url http://localhost:9000/project/create \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "title": "Episode 42",
+    "studioId": "<studio-uuid>"
+  }'
+```
+
+</CodeGroup>
+
+---
+
+## Get project
+
+`GET /project/get/:projectId`
+
+Fetch a single project by its UUID.
+
+### Path parameters
+
+<ParamField path="projectId" type="string" required>
+  UUID of the project.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Project fetched successfully"`.</ResponseField>
+<ResponseField name="data" type="object">Project object.</ResponseField>
+
+**Error codes:** `400` (missing projectId), `500`
+
+<CodeGroup>
+
+```bash Get project
+curl --request GET \
+  --url http://localhost:9000/project/get/<project-uuid> \
+  --header 'Authorization: Bearer <token>'
+```
+
+</CodeGroup>
+
+---
+
+## Get all projects
+
+`GET /project/get-all/:studioId`
+
+Fetch all projects for a studio, identified by its slug. Supports pagination via a required `page` query parameter.
+
+### Path parameters
+
+<ParamField path="studioId" type="string" required>
+  This parameter is present in the path for routing, but the actual lookup uses the `studioSlug` query parameter.
+</ParamField>
+
+### Query parameters
+
+<ParamField query="studioSlug" type="string" required>
+  The unique slug of the studio (e.g., `ada-lovelaces-studio`).
+</ParamField>
+
+<ParamField query="page" type="number" required>
+  Page number for pagination. Starts at `1`.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Projects fetched successfully"`.</ResponseField>
+<ResponseField name="data" type="object[]">Array of project objects.</ResponseField>
+
+**Error codes:** `400` (missing studioSlug or page), `404` (studio or projects not found), `500`
+
+<CodeGroup>
+
+```bash Get all projects
+curl --request GET \
+  --url 'http://localhost:9000/project/get-all/unused?studioSlug=ada-lovelaces-studio&page=1' \
+  --header 'Authorization: Bearer <token>'
+```
+
+</CodeGroup>
+
+---
+
+## Update project
+
+`PUT /project/update/:projectId`
+
+Rename a project.
+
+### Path parameters
+
+<ParamField path="projectId" type="string" required>
+  UUID of the project to update.
+</ParamField>
+
+### Request body
+
+<ParamField body="title" type="string" required>
+  New title for the project.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Project updated successfully"`.</ResponseField>
+<ResponseField name="data" type="object">Updated project object.</ResponseField>
+
+**Error codes:** `400` (missing projectId, title, or auth), `500`
+
+<CodeGroup>
+
+```bash Update project
+curl --request PUT \
+  --url http://localhost:9000/project/update/<project-uuid> \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{"title": "Episode 42 — Final Cut"}'
+```
+
+</CodeGroup>
+
+---
+
+## Delete project
+
+`DELETE /project/delete/:projectId`
+
+Permanently delete a project and all its associated tracks.
+
+### Path parameters
+
+<ParamField path="projectId" type="string" required>
+  UUID of the project to delete.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Project deleted successfully"`.</ResponseField>
+<ResponseField name="data" type="object">The deleted project object.</ResponseField>
+
+**Error codes:** `400` (missing projectId), `500`
+
+<CodeGroup>
+
+```bash Delete project
+curl --request DELETE \
+  --url http://localhost:9000/project/delete/<project-uuid> \
+  --header 'Authorization: Bearer <token>'
+```
+
+</CodeGroup>

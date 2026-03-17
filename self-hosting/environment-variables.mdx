@@ -1,0 +1,159 @@
+---
+title: "Environment variables"
+description: "Complete reference for all environment variables required to run Audora."
+---
+
+Audora uses a single root `.env` file that supplies variables to Docker Compose, and separate `.env` files in each app for local development. The tables below document every variable across all services.
+
+<Note>
+  Copy `.env.example` to `.env` at the repository root before starting any services. Never commit `.env` files to version control.
+
+  ```bash
+  cp .env.example .env
+  ```
+</Note>
+
+## Database
+
+These variables configure the PostgreSQL container and the connection string shared by the API and signal server.
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `POSTGRES_PASSWORD` | Yes | Password for the `audora_user` PostgreSQL role created by the Docker container. | `s3cur3_passw0rd` |
+| `DATABASE_URL` | Yes | Full PostgreSQL connection string. Must use `database` as the host when running inside Docker Compose. | `postgresql://audora_user:s3cur3_passw0rd@database:5432/audora` |
+
+<Warning>
+  The `DATABASE_URL` host must be `database` (the Docker Compose service name) in production Docker deployments, not `localhost`. Use `localhost` only for local development outside Docker.
+</Warning>
+
+## Authentication
+
+These variables are shared across the frontend, API, and signal server. All three services must use the same `NEXTAUTH_SECRET`.
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `NEXTAUTH_SECRET` | Yes | Secret used to sign and verify NextAuth.js JWT session tokens. Must be the same value in all three services. Generate with `openssl rand -base64 32`. | `Kz3mN8...` |
+| `NEXTAUTH_URL` | Yes | Canonical URL of the frontend application. Used by NextAuth.js for redirects and callbacks. | `http://localhost:3000` |
+
+## Google OAuth
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `GOOGLE_CLIENT_ID` | No | OAuth 2.0 Client ID from Google Cloud Console. Leave blank to disable Google sign-in. | `123456789-abc.apps.googleusercontent.com` |
+| `GOOGLE_CLIENT_SECRET` | No | OAuth 2.0 Client Secret from Google Cloud Console. | `GOCSPX-...` |
+
+To generate these credentials, see [Prerequisites → Google OAuth credentials](/self-hosting/prerequisites#google-oauth-credentials-optional).
+
+The authorized redirect URI to register in Google Cloud Console is:
+```
+http://your-domain.com/api/auth/callback/google
+```
+
+## audora-frontend
+
+The Next.js frontend is configured through a combination of build-time and runtime environment variables.
+
+<Warning>
+  Variables prefixed with `NEXT_PUBLIC_` are embedded into the JavaScript bundle at **build time**. If you change these values, you must rebuild the Docker image for the changes to take effect.
+</Warning>
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `NEXT_PUBLIC_SITE_URL` | Yes | Public URL of the frontend. Embedded at build time. | `http://localhost:3000` |
+| `NEXT_PUBLIC_HTTP_URL` | Yes | URL the browser uses to reach the REST API. When running in Docker, set to the external-facing API URL. | `http://localhost:9000` |
+| `NEXT_PUBLIC_SIGNALING_URL` | Yes | WebSocket URL the browser uses to connect to the signal server. | `ws://localhost:8000` |
+| `NEXT_PUBLIC_MEASUREMENT_ID` | No | Google Analytics Measurement ID. Leave blank to disable analytics. | `G-XXXXXXXXXX` |
+| `NEXTAUTH_URL` | Yes | Canonical URL of the app, used by NextAuth.js for callback URLs. | `http://localhost:3000` |
+| `NEXTAUTH_SECRET` | Yes | Shared secret for signing NextAuth.js session tokens. | `Kz3mN8...` |
+| `GOOGLE_CLIENT_ID` | No | Google OAuth Client ID. | `123456789-abc.apps.googleusercontent.com` |
+| `GOOGLE_CLIENT_SECRET` | No | Google OAuth Client Secret. | `GOCSPX-...` |
+| `NODE_ENV` | Yes | Node.js environment mode. Set to `production` in Docker Compose. | `production` |
+
+<Note>
+  In Docker Compose, `NEXT_PUBLIC_HTTP_URL` is set to `http://backend:9000` (the internal service name) for the **build arg**, so server-side Next.js code can reach the API container directly. The same variable must also be set to the external URL if browser-side code needs to call the API.
+</Note>
+
+## audora-api
+
+The Express REST API reads these variables at startup.
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string. Must match the value configured for the `database` service. | `postgresql://audora_user:password@database:5432/audora` |
+| `NEXTAUTH_SECRET` | Yes | Shared secret for verifying session tokens issued by the frontend. Must match the frontend value. | `Kz3mN8...` |
+| `FRONTEND_URL` | Yes | Origin URL of the frontend. Used to configure CORS. | `http://localhost:3000` |
+| `PORT` | Yes | Port the API server listens on. Defaults to `9000`. | `9000` |
+| `NODE_ENV` | Yes | Node.js environment mode. | `production` |
+
+## audora-signal
+
+The WebSocket signaling server reads these variables at startup.
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `DATABASE_URL` | Yes | PostgreSQL connection string. Used to verify session tokens and room membership. | `postgresql://audora_user:password@database:5432/audora` |
+| `NEXTAUTH_SECRET` | Yes | Shared secret for verifying meeting tokens before accepting WebSocket connections. Must match the frontend and API values. | `Kz3mN8...` |
+| `PORT` | Yes | Port the WebSocket server listens on. Defaults to `8000`. The health check HTTP server always listens on `8001`. | `8000` |
+| `NODE_ENV` | Yes | Node.js environment mode. | `production` |
+
+## Kafka (recording pipeline)
+
+These variables configure the Kafka broker used for dispatching media processing jobs after a recording upload completes.
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `KAFKA_BROKERS` | No | Comma-separated list of Kafka broker addresses. | `localhost:9092` |
+| `KAFKA_TOPIC` | No | Kafka topic name for recording chunk messages. | `recording-chunks` |
+
+## Signal server debug
+
+| Variable | Required | Description | Example |
+|---|---|---|---|
+| `DEBUG` | No | Set to `true` to enable verbose logging in the signal server. | `false` |
+
+## Full root `.env.example`
+
+This is the complete template shipped with the repository at `.env.example`:
+
+```bash
+# Copy this file to .env and fill in values before running.
+# Do NOT commit .env to version control.
+
+# Database
+# Password for the Postgres container user (audora_user)
+POSTGRES_PASSWORD=change_me_to_a_secure_password
+# Must match POSTGRES_PASSWORD above
+DATABASE_URL=postgresql://audora_user:change_me_to_a_secure_password@database:5432/audora
+
+# Auth
+# Generate with: openssl rand -base64 32
+NEXTAUTH_SECRET=change_me_to_a_random_secret
+NEXTAUTH_URL=http://localhost:3000
+
+# Google OAuth
+# Create at https://console.cloud.google.com → APIs & Services → Credentials
+# Redirect URI: http://localhost:3000/api/auth/callback/google
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+
+# Frontend (Next.js public vars — embedded at build time)
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+NEXT_PUBLIC_HTTP_URL=http://localhost:9000
+NEXT_PUBLIC_SIGNALING_URL=ws://localhost:8000
+# Google Analytics (optional)
+NEXT_PUBLIC_MEASUREMENT_ID=
+
+# API Server
+PORT=9000
+FRONTEND_URL=http://localhost:3000
+
+# Kafka (recording pipeline)
+KAFKA_BROKERS=localhost:9092
+KAFKA_TOPIC=recording-chunks
+
+# Signal Server
+DEBUG=false
+
+# General
+NODE_ENV=development
+```

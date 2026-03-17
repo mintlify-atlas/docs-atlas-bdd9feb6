@@ -1,0 +1,204 @@
+---
+title: "Architecture"
+description: "How Audora's three services — frontend, API, and signal server — work together."
+---
+
+Audora is a Turborepo monorepo that compiles into three independently deployable services backed by a single PostgreSQL database. The services communicate over HTTP (frontend ↔ API) and WebSocket (frontend ↔ signal server). Peer-to-peer media streams are established directly between browsers using WebRTC; the signal server only brokers the initial handshake.
+
+## System diagram
+
+```text
+┌─────────────────────────────────────────────────────────────────┐
+│                         Browser (Host)                          │
+│  ┌──────────────┐   HTTP/REST   ┌─────────────────────────────┐ │
+│  │  Next.js UI  │ ────────────► │   audora-api (Express)      │ │
+│  │  :3000       │              │   :9000                      │ │
+│  │              │              │   /auth  /studio  /meeting   │ │
+│  │              │   WebSocket  │   /project  /track           │ │
+│  │              │ ──────────── │   /recording                 │ │
+│  │              │              └──────────────────────────────┘ │
+│  │              │                            │                  │
+│  │              │   WebSocket  ┌─────────────▼───────────────┐  │
+│  │              │ ────────────►│  audora-signal (ws)         │  │
+│  │              │              │  :8000  health: :8001        │  │
+│  └──────────────┘              └──────────────────────────────┘  │
+│         │  WebRTC (P2P)                      │                   │
+│         │◄─────────────────────────────────►│                   │
+└─────────┼───────────────────────────────────┼───────────────────┘
+          │                                   │
+          ▼                                   ▼
+┌─────────────────────────────────────────────────────────────────┐
+│              PostgreSQL :5432  (packages/database)              │
+│         User · Studio · Project · Track · Recording             │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+## Service descriptions
+
+### audora-frontend
+
+The frontend is a **Next.js 14** application located in `apps/audora-frontend/`. It runs on port **3000** and handles:
+
+- User authentication flows (credentials and Google OAuth via NextAuth.js)
+- Studio management UI (create studio, configure recording settings)
+- The live recording room — a React component tree backed by Zustand stores for WebRTC state, participant state, and recording state
+- Chunk-based upload logic: the `useAdvancedRecording` hook slices MediaRecorder output into chunks and queues them for upload to S3 via the REST API
+- Post-session project and track browsing
+
+Key environment variables for the frontend:
+
+```bash
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
+NEXT_PUBLIC_HTTP_URL=http://localhost:9000   # REST API base URL
+NEXT_PUBLIC_SIGNALING_URL=ws://localhost:8000 # WebSocket signal server
+NEXTAUTH_SECRET=<secret>
+NEXTAUTH_URL=http://localhost:3000
+GOOGLE_CLIENT_ID=<id>
+GOOGLE_CLIENT_SECRET=<secret>
+```
+
+### audora-api
+
+The API is an **Express.js** application located in `apps/audora-api/`, running on port **9000**. It exposes the following route groups:
+
+| Route prefix | Responsibility |
+|---|---|
+| `/auth` | Sign-up, sign-in, token validation |
+| `/profile` | User profile reads and updates |
+| `/studio` | Studio CRUD and settings management |
+| `/meeting` | Meeting token generation and room management |
+| `/project` | Project creation and listing |
+| `/track` | Track creation per participant per session |
+| `/recording` | Recording status updates and S3 upload coordination |
+
+The API uses CORS to allow requests from `http://localhost:3000`, `https://www.audora.xyz`, and the configured `FRONTEND_URL`. Authentication is validated using the shared `NEXTAUTH_SECRET`.
+
+Key environment variables for the API:
+
+```bash
+DATABASE_URL=postgresql://audora_user:<password>@localhost:5432/audora
+PORT=9000
+FRONTEND_URL=http://localhost:3000
+NEXTAUTH_SECRET=<secret>
+KAFKA_BROKERS=localhost:9092
+KAFKA_TOPIC=recording-chunks
+```
+
+### audora-signal
+
+The signal server is a **WebSocket server** (`ws` library) located in `apps/audora-signal/`, running on port **8000**. A lightweight Bun HTTP server runs on port **8001** to serve the `/health` endpoint used by Docker Compose health checks.
+
+Every incoming WebSocket connection must present a signed meeting token in the URL query string. The server validates the token before accepting any messages. Once authenticated, it routes inbound messages to one of three handlers:
+
+| Handler | Message types handled |
+|---|---|
+| `roomEventHandler` | `user:join`, `user:leave`, `meeting:end` |
+| `webRTCHandler` | `webrtc:offer`, `webrtc:answer`, `webrtc:ice-candidate` |
+| `meetingHandler` | `mic:toggle`, `cam:toggle`, `project-id`, `track-id`, `recording:start`, `recording:stop` |
+
+Key environment variables for the signal server:
+
+```bash
+DATABASE_URL=postgresql://audora_user:<password>@localhost:5432/audora
+PORT=8000
+NEXTAUTH_SECRET=<secret>
+DEBUG=false
+```
+
+## How WebRTC signaling works
+
+WebRTC requires peers to exchange session descriptions (SDP) and network candidates (ICE) before a direct media channel can be established. Audora's signal server acts as the intermediary for this exchange:
+
+1. **Host joins** — The host connects to the signal server with a meeting token. The server responds with `room:ready` containing the host's `selfSocketId`.
+2. **Guest joins** — The guest connects with their own token. The server broadcasts `user:joined` to all participants and returns the current `participants:list` to the guest.
+3. **Offer/answer exchange** — The host sends a `webrtc:offer` addressed to the guest's socket ID. The signal server forwards it. The guest replies with `webrtc:answer`, which the server forwards back.
+4. **ICE candidate trickle** — Both peers send `webrtc:ice-candidate` messages as their network interfaces are discovered. The signal server forwards each one to the addressed peer.
+5. **Direct connection** — Once both peers have a compatible offer/answer pair and sufficient ICE candidates, the browser establishes a direct peer-to-peer media channel. The signal server is no longer involved in the media flow.
+
+```text
+  Host browser                Signal server              Guest browser
+       │                           │                           │
+       │── user:join ─────────────►│                           │
+       │◄─ room:ready ─────────────│                           │
+       │                           │◄─────────── user:join ────│
+       │◄─ user:joined ────────────│                           │
+       │                           │─── participants:list ────►│
+       │── webrtc:offer ──────────►│─── webrtc:offer ─────────►│
+       │◄─ webrtc:answer ──────────│◄── webrtc:answer ─────────│
+       │── webrtc:ice-candidate ──►│── webrtc:ice-candidate ──►│
+       │◄─ webrtc:ice-candidate ───│◄─ webrtc:ice-candidate ───│
+       │                           │                           │
+       │◄══════════ Direct WebRTC media channel ══════════════►│
+```
+
+## Database layer
+
+All database access is centralized in `packages/database`. This package exports:
+
+- A singleton **Prisma client** (`packages/database/src/client.ts`)
+- Service modules for each domain: `user-services`, `studio-services`, `project-services`, `track-services`, `recording-services`
+- Utility functions: `slugifyStudioName`, `generateMeetingToken`
+- All Prisma migrations in `packages/database/prisma/migrations/`
+
+The schema defines five models:
+
+| Model | Key fields |
+|---|---|
+| `User` | `id`, `email`, `provider`, `studio` (one-to-one) |
+| `Studio` | `studioSlug`, `studioName`, `token`, recording settings, `userId` |
+| `Project` | `title`, `studioId`, `tracks` |
+| `Track` | `name`, `projectId`, `mergedVideoUrl`, `recordings` |
+| `Recording` | `trackId`, `displayName`, `videoUrl`, `status` (RECORDING / MERGING / COMPLETED / FAILED) |
+
+Both `audora-api` and `audora-signal` import `packages/database` directly, keeping database logic in one place and avoiding duplication.
+
+## Shared packages
+
+The monorepo includes four shared packages consumed by the apps:
+
+| Package | Purpose |
+|---|---|
+| `packages/database` | Prisma client, schema, migrations, and service modules |
+| `packages/types` | Shared TypeScript types for signaling messages (`InboundMessage`, `OutboundMessage`, `Participant`, WebRTC types) validated with Zod |
+| `packages/eslint-config` | Shared ESLint configurations (`base`, `next`, `react-internal`) |
+| `packages/tailwind-css` | Shared Tailwind CSS v4 config and global styles consumed by the frontend |
+| `packages/typescript-config` | Shared `tsconfig` bases (`base.json`, `nextjs.json`, `react-library.json`) |
+
+## Port reference
+
+| Port | Service | Protocol | Notes |
+|---|---|---|---|
+| 3000 | `audora-frontend` | HTTP | Next.js dev server / production server |
+| 9000 | `audora-api` | HTTP | Express REST API |
+| 8000 | `audora-signal` | WebSocket | Signaling server (`ws://`) |
+| 8001 | `audora-signal` | HTTP | Health check endpoint (`/health`) |
+| 5432 | PostgreSQL | TCP | Database (`audora` database, `audora_user` role) |
+
+## Docker Compose topology
+
+The `docker-compose.yaml` at the repository root defines four services with explicit dependency ordering and health checks:
+
+```yaml
+services:
+  database:   # postgres:16 — starts first, no dependencies
+  backend:    # depends_on: database (healthy)
+  signal:     # depends_on: database (healthy)
+  frontend:   # depends_on: backend (healthy) + signal (healthy)
+```
+
+The startup sequence is enforced by `condition: service_healthy` on each `depends_on` declaration. Docker Compose will not start a dependent service until the upstream service's health check passes:
+
+- `database` — `pg_isready -U audora_user -d audora`
+- `backend` — `curl --fail http://localhost:9000/`
+- `signal` — `curl --fail http://localhost:8001/health`
+- `frontend` — `curl --fail http://localhost:3000`
+
+All services are configured with `restart: unless-stopped`. A named volume (`audora_postgres_data`) persists PostgreSQL data across container restarts.
+
+<Tip>
+  To start the full production stack with a single command, run:
+  ```bash
+  bun run infra:up
+  ```
+  This is equivalent to `docker compose up -d` and brings up all four services in dependency order.
+</Tip>

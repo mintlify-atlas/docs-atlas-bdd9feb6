@@ -1,0 +1,232 @@
+---
+title: "Studio endpoints"
+description: "Create, retrieve, update, and delete recording studios."
+---
+
+All studio endpoints require a valid bearer token. Each user can own at most one studio at a time.
+
+---
+
+## Create studio
+
+`POST /studio/create`
+
+Create a new studio for the authenticated user. Returns `400` if the user already has a studio. A default configuration is applied automatically.
+
+### Request body
+
+<ParamField body="studioName" type="string" required>
+  Human-readable name for the studio.
+</ParamField>
+
+### Response
+
+**`201 Created`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Studio created successfully"`.</ResponseField>
+<ResponseField name="studio" type="object">
+  <Expandable title="studio properties">
+    <ResponseField name="id" type="string">UUID of the studio.</ResponseField>
+    <ResponseField name="studioSlug" type="string">Unique URL slug derived from the studio name.</ResponseField>
+    <ResponseField name="studioName" type="string">Display name.</ResponseField>
+    <ResponseField name="token" type="string">Fixed invite token for guests.</ResponseField>
+    <ResponseField name="userId" type="string">Owner user ID.</ResponseField>
+    <ResponseField name="enableLobby" type="boolean">Whether the lobby waiting room is enabled.</ResponseField>
+    <ResponseField name="enableCaptions" type="boolean">Whether live captions are enabled.</ResponseField>
+    <ResponseField name="recordingType" type="string">`VIDEO_AUDIO` or `AUDIO_ONLY`.</ResponseField>
+    <ResponseField name="audioSampleRate" type="string">`KHZ_44_1` or `KHZ_48`.</ResponseField>
+    <ResponseField name="videoQuality" type="string">`STANDARD` or `ADVANCED`.</ResponseField>
+    <ResponseField name="countdownBeforeRecording" type="boolean">Show countdown before recording starts.</ResponseField>
+    <ResponseField name="autoStartOnGuestJoin" type="boolean">Auto-start recording when a guest joins.</ResponseField>
+    <ResponseField name="noiseReduction" type="boolean">Apply noise reduction during recording.</ResponseField>
+    <ResponseField name="pauseUploads" type="boolean">Pause chunk uploads between sessions.</ResponseField>
+    <ResponseField name="language" type="string">Studio language setting.</ResponseField>
+    <ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
+    <ResponseField name="updatedAt" type="string">ISO 8601 timestamp.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+**Error codes:** `400` (name missing or studio already exists), `500`
+
+<CodeGroup>
+
+```bash Create studio
+curl --request POST \
+  --url http://localhost:9000/studio/create \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{"studioName": "My Podcast Studio"}'
+```
+
+</CodeGroup>
+
+---
+
+## Get studio
+
+`GET /studio/get`
+
+Return the studio belonging to the authenticated user.
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Studio fetched successfully"`.</ResponseField>
+<ResponseField name="studio" type="object">Studio object (same shape as create response).</ResponseField>
+
+**Error codes:** `400` (unauthorized), `404` (studio not found), `500`
+
+<CodeGroup>
+
+```bash Get studio
+curl --request GET \
+  --url http://localhost:9000/studio/get \
+  --header 'Authorization: Bearer <token>'
+```
+
+</CodeGroup>
+
+---
+
+## Update studio
+
+`PUT /studio/update`
+
+Rename the studio. Only the `studioName` can be changed with this endpoint. To change individual settings, use [Update studio setting](#update-studio-setting).
+
+### Request body
+
+<ParamField body="studioId" type="string" required>
+  UUID of the studio to update.
+</ParamField>
+
+<ParamField body="studioName" type="string" required>
+  New display name for the studio.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Studio updated successfully"`.</ResponseField>
+<ResponseField name="studio" type="object">Updated studio object.</ResponseField>
+
+**Error codes:** `400` (missing fields), `500`
+
+<CodeGroup>
+
+```bash Update studio
+curl --request PUT \
+  --url http://localhost:9000/studio/update \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{"studioId": "<uuid>", "studioName": "Renamed Studio"}'
+```
+
+</CodeGroup>
+
+---
+
+## Delete studio
+
+`DELETE /studio/delete`
+
+Permanently delete the authenticated user's studio. All associated projects and tracks are cascade-deleted.
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Studio deleted successfully"`.</ResponseField>
+
+**Error codes:** `400` (unauthorized), `404` (studio not found), `500`
+
+<CodeGroup>
+
+```bash Delete studio
+curl --request DELETE \
+  --url http://localhost:9000/studio/delete \
+  --header 'Authorization: Bearer <token>'
+```
+
+</CodeGroup>
+
+---
+
+## Update studio setting
+
+`POST /studio/update-setting`
+
+Update a single studio setting by name. The authenticated user must own the studio.
+
+### Request body
+
+<ParamField body="studioId" type="string" required>
+  UUID of the studio.
+</ParamField>
+
+<ParamField body="settingName" type="string" required>
+  The setting to update. Must be one of the values listed below.
+</ParamField>
+
+<ParamField body="settingValue" type="any" required>
+  The new value for the setting. Type depends on `settingName`.
+</ParamField>
+
+#### Valid setting names and value types
+
+| `settingName` | Value type | Accepted values |
+|---|---|---|
+| `enableLobby` | boolean | `true`, `false` |
+| `enableCaptions` | boolean | `true`, `false` |
+| `noiseReduction` | boolean | `true`, `false` |
+| `countdownBeforeRecording` | boolean | `true`, `false` |
+| `autoStartOnGuestJoin` | boolean | `true`, `false` |
+| `pauseUploads` | boolean | `true`, `false` |
+| `recordingType` | string | `"VIDEO_AUDIO"`, `"AUDIO_ONLY"` |
+| `audioSampleRate` | string | `"KHZ_44_1"`, `"KHZ_48"` |
+| `videoQuality` | string | `"STANDARD"`, `"ADVANCED"` |
+| `language` | string | `"English"`, `"Spanish"`, `"French"`, `"German"`, `"Italian"`, `"Japanese"`, `"Korean"`, `"Arabic"`, `"Turkish"`, `"Portuguese"`, `"Dutch"`, `"Polish"`, `"Romanian"`, `"Chinese"`, `"Russian"` |
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Studio setting updated successfully"`.</ResponseField>
+<ResponseField name="studio" type="object">Updated studio object.</ResponseField>
+
+**Error codes:** `400` (missing fields), `403` (studio does not belong to user), `404` (studio not found), `500`
+
+<CodeGroup>
+
+```bash Enable lobby
+curl --request POST \
+  --url http://localhost:9000/studio/update-setting \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "studioId": "<uuid>",
+    "settingName": "enableLobby",
+    "settingValue": true
+  }'
+```
+
+```bash Change recording type
+curl --request POST \
+  --url http://localhost:9000/studio/update-setting \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "studioId": "<uuid>",
+    "settingName": "recordingType",
+    "settingValue": "AUDIO_ONLY"
+  }'
+```
+
+</CodeGroup>

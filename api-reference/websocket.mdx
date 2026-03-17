@@ -1,0 +1,391 @@
+---
+title: "WebSocket signaling"
+description: "Real-time WebSocket protocol for WebRTC session coordination."
+---
+
+Audora uses a dedicated WebSocket server for real-time coordination of WebRTC recording sessions. The signal server manages room membership, relays WebRTC offer/answer/ICE messages, and broadcasts media state changes to participants.
+
+## Endpoints
+
+| Endpoint | Description |
+|---|---|
+| `ws://localhost:8000` | WebSocket signaling server |
+| `http://localhost:8001/health` | HTTP health check |
+
+The health check returns:
+
+```json
+{ "status": "ok", "service": "signal" }
+```
+
+---
+
+## Connection and authentication
+
+Authentication uses the meeting token obtained from `POST /meeting/generate-token`. Pass the token as a `token` query parameter on the WebSocket URL:
+
+```javascript
+const ws = new WebSocket(`ws://localhost:8000?token=${meetingToken}`);
+```
+
+On each new connection, the server:
+
+1. Extracts the `token` query parameter from the request URL.
+2. Verifies the JWT signature using the shared `NEXTAUTH_SECRET`.
+3. Closes the socket immediately if the token is missing or invalid.
+
+No further authentication messages are needed after the initial connection.
+
+<Warning>
+If the token is expired or forged, the server logs a warning and closes the connection without sending an error frame.
+</Warning>
+
+---
+
+## Message format
+
+All messages are JSON-encoded strings.
+
+**Inbound (client → server):**
+
+```json
+{ "type": "<event-type>", "data": { ... } }
+```
+
+**Outbound (server → client):**
+
+```json
+{ "type": "<event-type>", "data": { ... } }
+```
+
+The server closes the connection and sends an error frame for malformed JSON or unknown message types.
+
+---
+
+## Inbound message types (client → server)
+
+### Room events
+
+#### `user:join`
+
+Join the studio room. Must be sent after connection is established before any other messages.
+
+```json
+{
+  "type": "user:join",
+  "data": {
+    "name": "Ada Lovelace",
+    "micOn": true,
+    "camOn": true
+  }
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `name` | string | Display name shown to other participants. |
+| `micOn` | boolean | Initial microphone state. |
+| `camOn` | boolean | Initial camera state. |
+
+#### `user:leave`
+
+Leave the room gracefully. Also sent automatically by the server when the socket closes.
+
+```json
+{
+  "type": "user:leave",
+  "data": { "userId": "<user-uuid>" }
+}
+```
+
+#### `meeting:end`
+
+End the meeting for all participants. Only the host can send this message. Non-host senders receive an error.
+
+```json
+{
+  "type": "meeting:end",
+  "data": { "socketId": "<socket-uuid>" }
+}
+```
+
+---
+
+### WebRTC signaling
+
+All three WebRTC message types share the same data shape and are forwarded directly to the target participant identified by `to`.
+
+#### `webrtc:offer`
+
+```json
+{
+  "type": "webrtc:offer",
+  "data": {
+    "to": "<target-socket-id>",
+    "from": "<sender-socket-id>",
+    "sdp": { "type": "offer", "sdp": "<sdp-string>" }
+  }
+}
+```
+
+#### `webrtc:answer`
+
+```json
+{
+  "type": "webrtc:answer",
+  "data": {
+    "to": "<target-socket-id>",
+    "from": "<sender-socket-id>",
+    "sdp": { "type": "answer", "sdp": "<sdp-string>" }
+  }
+}
+```
+
+#### `webrtc:ice-candidate`
+
+```json
+{
+  "type": "webrtc:ice-candidate",
+  "data": {
+    "to": "<target-socket-id>",
+    "from": "<sender-socket-id>",
+    "candidate": {
+      "candidate": "<ice-candidate-string>",
+      "sdpMid": "0",
+      "sdpMLineIndex": 0
+    }
+  }
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `to` | string | `socketId` of the target participant (from `participants:list` or `room:ready`). |
+| `from` | string | `socketId` of the sending participant. Set automatically by the server on forwarded messages. |
+| `sdp` | object? | SDP offer or answer payload. |
+| `candidate` | object? | ICE candidate payload. |
+
+---
+
+### Media and session control
+
+#### `mic:toggle`
+
+Broadcast a microphone state change to all other participants in the room.
+
+```json
+{
+  "type": "mic:toggle",
+  "data": { "micOn": false, "socketId": "<socket-uuid>" }
+}
+```
+
+#### `cam:toggle`
+
+Broadcast a camera state change to all other participants in the room.
+
+```json
+{
+  "type": "cam:toggle",
+  "data": { "camOn": false, "socketId": "<socket-uuid>" }
+}
+```
+
+#### `project-id`
+
+Set the active project ID for the room. Broadcast to all other participants.
+
+```json
+{
+  "type": "project-id",
+  "data": { "projectId": "<project-uuid>" }
+}
+```
+
+#### `track-id`
+
+Set the active track ID for the room. Broadcast to all other participants.
+
+```json
+{
+  "type": "track-id",
+  "data": { "trackId": "<track-uuid>" }
+}
+```
+
+#### `recording:start`
+
+Signal that recording has started. Updates the room's recording status and broadcasts to all other participants.
+
+```json
+{
+  "type": "recording:start",
+  "data": { "recordingStatus": true, "projectId": "<project-uuid>" }
+}
+```
+
+#### `recording:stop`
+
+Signal that recording has stopped. Updates the room's recording status and broadcasts to all other participants.
+
+```json
+{
+  "type": "recording:stop",
+  "data": { "recordingStatus": false, "trackId": "<track-uuid>" }
+}
+```
+
+---
+
+## Outbound message types (server → client)
+
+### `room:ready`
+
+Sent to the connecting participant immediately after a successful `user:join`. Contains the participant's assigned socket ID and any existing room state.
+
+```json
+{
+  "type": "room:ready",
+  "data": {
+    "selfSocketId": "<socket-uuid>",
+    "projectId": "<project-uuid-or-null>",
+    "trackId": "<track-uuid-or-null>"
+  }
+}
+```
+
+### `participants:list`
+
+Sent to the connecting participant listing all other participants already in the room. Only sent when at least one other participant is present.
+
+```json
+{
+  "type": "participants:list",
+  "data": {
+    "participants": [
+      {
+        "user": {
+          "userId": "<uuid>",
+          "name": "Charles Babbage",
+          "role": "host",
+          "socketId": "<socket-uuid>",
+          "micOn": true,
+          "camOn": false
+        }
+      }
+    ]
+  }
+}
+```
+
+### `user:joined`
+
+Broadcast to all existing participants when a new participant joins.
+
+```json
+{
+  "type": "user:joined",
+  "data": {
+    "user": {
+      "userId": "<uuid>",
+      "name": "Ada Lovelace",
+      "role": "guest",
+      "socketId": "<socket-uuid>",
+      "micOn": true,
+      "camOn": true
+    }
+  }
+}
+```
+
+### `user:left`
+
+Broadcast to all remaining participants when someone leaves or disconnects.
+
+```json
+{
+  "type": "user:left",
+  "data": {
+    "user": {
+      "userId": "<uuid>",
+      "role": "guest",
+      "socketId": "<socket-uuid>",
+      "name": ""
+    }
+  }
+}
+```
+
+### `meeting:end`
+
+Broadcast to all participants when the host ends the session.
+
+```json
+{
+  "type": "meeting:end",
+  "data": { "studioSlug": "ada-lovelaces-studio" }
+}
+```
+
+### `mic:toggle` / `cam:toggle`
+
+Broadcast to all other participants when a media state changes.
+
+```json
+{ "type": "mic:toggle", "data": { "micOn": false, "socketId": "<socket-uuid>" } }
+{ "type": "cam:toggle", "data": { "camOn": true, "socketId": "<socket-uuid>" } }
+```
+
+### `webrtc:offer` / `webrtc:answer` / `webrtc:ice-candidate`
+
+Forwarded to the target participant. The `from` field is set by the server.
+
+### `error`
+
+Sent when the server encounters an unrecoverable error (malformed JSON, unknown message type, etc.). The socket may be closed after this message.
+
+```json
+{ "type": "error", "data": "Malformed message: Invalid JSON format" }
+```
+
+---
+
+## Room capacity
+
+Rooms enforce strict participant limits:
+
+| Role | Maximum |
+|---|---|
+| Host | 1 |
+| Guest | 2 |
+| **Total** | **3** |
+
+If a second host attempts to join, the server sends an error and closes their socket. If a third guest attempts to join, the same happens.
+
+---
+
+## Typical session flow
+
+<Steps>
+  <Step title="Obtain a meeting token">
+    Call `POST /meeting/generate-token` with the `studioSlug` and, for guests, the `studioToken`.
+  </Step>
+  <Step title="Open a WebSocket connection">
+    Connect to `ws://localhost:8000?token=<meeting-token>`.
+  </Step>
+  <Step title="Join the room">
+    Send `user:join` with your display name and initial media state.
+  </Step>
+  <Step title="Receive room state">
+    The server responds with `room:ready` (your socket ID + room state) and `participants:list` (existing participants).
+  </Step>
+  <Step title="Establish WebRTC connections">
+    For each participant in `participants:list`, initiate a WebRTC offer. Use `webrtc:offer`, `webrtc:answer`, and `webrtc:ice-candidate` messages to complete the handshake.
+  </Step>
+  <Step title="Record">
+    When ready, send `recording:start`. Upload media chunks to `POST /recording/chunks` throughout the session.
+  </Step>
+  <Step title="End session">
+    The host sends `meeting:end`. All participants receive the broadcast and close their connections.
+  </Step>
+</Steps>

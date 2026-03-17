@@ -1,0 +1,141 @@
+---
+title: "Prerequisites"
+description: "System requirements and tools needed before deploying Audora."
+---
+
+Before deploying Audora, make sure your server or local machine meets the software, hardware, and network requirements listed below.
+
+## Software requirements
+
+| Tool | Minimum version | Notes |
+|---|---|---|
+| [Bun](https://bun.sh) | 1.2+ | Primary runtime for all three services |
+| Node.js | 18+ | Required as a peer dependency for some tooling |
+| Docker | 24+ | Used to build and run all production containers |
+| Docker Compose | v2 | Ships with Docker Desktop; available separately on Linux |
+| PostgreSQL | 14+ | Only needed if you run the database outside Docker |
+| FFmpeg | any recent stable | Required for audio/video transcoding and normalization |
+
+### Installing Bun
+
+```bash
+curl -fsSL https://bun.sh/install | bash
+```
+
+Verify the installation:
+
+```bash
+bun --version
+```
+
+### Installing Docker
+
+Follow the official instructions for your platform at [docs.docker.com/get-docker](https://docs.docker.com/get-docker/).
+
+Verify both Docker and Docker Compose are available:
+
+```bash
+docker --version
+docker compose version
+```
+
+### Installing FFmpeg
+
+<Tabs>
+  <Tab title="Ubuntu / Debian">
+    ```bash
+    sudo apt-get update && sudo apt-get install -y ffmpeg
+    ```
+  </Tab>
+  <Tab title="macOS">
+    ```bash
+    brew install ffmpeg
+    ```
+  </Tab>
+  <Tab title="Windows">
+    Download a static build from [ffmpeg.org/download.html](https://ffmpeg.org/download.html) and add it to your `PATH`.
+  </Tab>
+</Tabs>
+
+## Hardware recommendations
+
+These figures are for a production deployment that handles multiple concurrent recording sessions.
+
+| Resource | Minimum | Recommended |
+|---|---|---|
+| RAM | 2 GB | 4 GB+ |
+| CPU | 2 vCPUs | 4 vCPUs+ |
+| Disk | 20 GB | 50 GB+ (grows with media storage) |
+
+<Note>
+  Media files (audio/video tracks) are uploaded to AWS S3, not stored locally. Local disk is used mainly for Docker image layers, PostgreSQL data, and temporary build artifacts.
+</Note>
+
+## Network requirements
+
+Open the following ports on your firewall or security group:
+
+| Port | Service | Protocol | Description |
+|---|---|---|---|
+| `3000` | audora-frontend | TCP (HTTP) | Next.js frontend |
+| `9000` | audora-api | TCP (HTTP) | REST API |
+| `8000` | audora-signal | TCP (WebSocket) | WebSocket signaling server |
+| `8001` | audora-signal | TCP (HTTP) | Signal server health check endpoint |
+| `5432` | database | TCP | PostgreSQL (only expose if needed externally) |
+
+<Warning>
+  Do not expose port `5432` to the public internet. PostgreSQL should only be reachable from within your private network or Docker internal network.
+</Warning>
+
+## AWS S3 bucket
+
+Audora stores recorded media chunks in an S3-compatible bucket. Before deploying, create a bucket and configure access credentials:
+
+1. Create an S3 bucket in your preferred region.
+2. Create an IAM user with `s3:PutObject`, `s3:GetObject`, and `s3:DeleteObject` permissions scoped to that bucket.
+3. Generate an access key and secret for the IAM user.
+4. Note the bucket name and region — these will be needed in the API service environment variables.
+
+<Tip>
+  Enable bucket versioning and lifecycle rules to manage storage costs as recording volumes grow.
+</Tip>
+
+## Google OAuth credentials (optional)
+
+Audora supports Google sign-in via NextAuth.js. To enable it:
+
+1. Go to [console.cloud.google.com](https://console.cloud.google.com) and open **APIs & Services → Credentials**.
+2. Click **Create credentials → OAuth 2.0 Client IDs**.
+3. Set the application type to **Web application**.
+4. Add an authorized redirect URI:
+   ```
+   http://your-domain.com/api/auth/callback/google
+   ```
+5. Copy the **Client ID** and **Client Secret** into your `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`.
+
+If `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` are left blank, the Google sign-in option is hidden from the login page and credentials-based authentication is used instead.
+
+## NextAuth secret
+
+All three services share a single `NEXTAUTH_SECRET` used to sign and verify JWT session tokens. Generate a cryptographically random value before deployment:
+
+```bash
+openssl rand -base64 32
+```
+
+Copy the output into the `NEXTAUTH_SECRET` field in your `.env`. Use the same value across the root `.env`, `audora-api`, and `audora-signal` — all three services must agree on this secret.
+
+<Warning>
+  Never commit your `.env` file to version control. The repository includes a `.gitignore` that excludes `.env` by default, but verify this before pushing.
+</Warning>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Docker Compose deployment" icon="docker" href="/self-hosting/docker-compose">
+    Deploy the full Audora stack with a single command.
+  </Card>
+  <Card title="Environment variables" icon="key" href="/self-hosting/environment-variables">
+    Complete reference for every variable across all services.
+  </Card>
+</CardGroup>

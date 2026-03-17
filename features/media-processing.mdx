@@ -1,0 +1,161 @@
+---
+title: "Media Processing"
+description: "Post-session media processing including video merging, transcoding, and audio normalization."
+---
+
+After a recording session ends, Audora processes the uploaded media chunks into finished files. The pipeline moves each `Recording` record through a sequence of statuses and ultimately writes a permanent URL back to the database.
+
+## Processing pipeline
+
+```
+chunk uploads  ──►  RECORDING
+                        │
+              session ends
+                        │
+                        ▼
+                    MERGING  ◄── FFmpeg combines chunks
+                        │
+                        ├── success ──► COMPLETED  (videoUrl populated)
+                        │
+                        └── failure ──► FAILED
+```
+
+### Status definitions
+
+| Status | Description |
+|--------|-------------|
+| `RECORDING` | The participant's browser is actively uploading chunks. This is the initial state of every `Recording` record. |
+| `MERGING` | The server has received all chunks and FFmpeg is concatenating and transcoding them. |
+| `COMPLETED` | Processing succeeded. `Recording.videoUrl` and `Track.mergedVideoUrl` are now populated. |
+| `FAILED` | An error occurred during processing. The raw chunks are preserved for retry or manual recovery. |
+
+## Chunk upload endpoint
+
+Chunks are uploaded during the session via:
+
+```
+POST /recording/chunks
+Content-Type: multipart/form-data
+```
+
+### Form fields
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `chunk` | `Blob` (file) | The raw media segment captured by `MediaRecorder` |
+| `index` | `string` (number) | Zero-based sequential index of this chunk |
+| `timestamp` | `string` (number) | Unix millisecond timestamp when the chunk was created |
+| `size` | `string` (number) | Size of the chunk in bytes |
+| `id` | `string` | UUID uniquely identifying this chunk |
+
+Chunks are processed by `multer` with `upload.single('chunk')` on the server. The route does not currently require authentication to accommodate browser clients that may not have a session token when recording starts.
+
+### Server response
+
+```json
+{
+  "success": true,
+  "message": "Chunk uploaded successfully"
+}
+```
+
+On success the client upload system records the returned `url` / `chunkUrl` in the `UploadResult.urls` array for reference during post-processing.
+
+<Note>
+The chunk endpoint returns HTTP 400 if no file is attached to the `chunk` field of the form data.
+</Note>
+
+## FFmpeg processing
+
+Once all chunks for a recording have been received, the server uses **FFmpeg** to:
+
+1. **Concatenate segments** — chunks are joined in index order using the `concat` demuxer
+2. **Transcode** — the output is encoded to a consistent format suitable for playback
+3. **Normalize audio** — loudness is normalized to a broadcast-compatible level using the `loudnorm` filter
+
+The default output resolution is **1280×720** (`Recording.resolution` default). For studios configured with `videoQuality: ADVANCED`, a higher bitrate is applied during transcoding.
+
+### Output artifacts
+
+| Field | Written after processing | Description |
+|-------|--------------------------|-------------|
+| `Recording.videoUrl` | `COMPLETED` | URL to the final transcoded recording file |
+| `Recording.thumbnailUrl` | `COMPLETED` | URL to a still frame extracted from the recording |
+| `Recording.duration` | `COMPLETED` | Duration in seconds |
+| `Track.mergedVideoUrl` | `COMPLETED` | URL to the merged output for the entire track (may combine multiple recording segments) |
+
+## Recording metadata
+
+Every `Recording` record stores metadata that reflects the capture conditions:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `displayName` | `string` | — | Participant display name at the time of recording |
+| `resolution` | `string` | `"1280x720"` | Capture resolution (width × height) |
+| `duration` | `int?` | `null` | Length in seconds, populated after merge |
+| `thumbnailUrl` | `string?` | Placeholder | Still frame extracted during processing |
+| `videoUrl` | `string?` | `null` | Final media file URL, populated after merge |
+
+## End-to-end example
+
+<Steps>
+  <Step title="Browser uploads chunks during session">
+    The `useAdvancedRecording` hook emits a chunk every 5 seconds. Each chunk is posted to `POST /recording/chunks` with index, timestamp, size, and ID.
+
+    ```typescript
+    onChunkAvailable: async (chunk) => {
+      const formData = new FormData();
+      formData.append('chunk', chunk.blob, `chunk-${chunk.index}.webm`);
+      formData.append('index', chunk.index.toString());
+      formData.append('timestamp', chunk.timestamp.toString());
+      formData.append('size', chunk.size.toString());
+      formData.append('id', crypto.randomUUID());
+
+      await fetch('/recording/chunks', {
+        method: 'POST',
+        body: formData,
+      });
+    }
+    ```
+  </Step>
+  <Step title="Session ends">
+    The host sends `recording:stop` over WebSocket. The signal server broadcasts the status change to all participants and the API transitions each `Recording` status to `MERGING`.
+  </Step>
+  <Step title="FFmpeg merges the chunks">
+    The server processes each track's chunks in order. A typical FFmpeg invocation looks like:
+
+    ```bash
+    ffmpeg \
+      -f concat -safe 0 -i chunks.txt \
+      -vf scale=1280:720 \
+      -af loudnorm \
+      -c:v libx264 -crf 23 \
+      -c:a aac -b:a 128k \
+      output.mp4
+    ```
+  </Step>
+  <Step title="Database updated">
+    On success:
+    - `Recording.status` → `COMPLETED`
+    - `Recording.videoUrl` → storage URL of the merged file
+    - `Recording.duration` → duration in seconds
+    - `Track.mergedVideoUrl` → same URL (or a composite if multiple recordings exist)
+
+    On failure:
+    - `Recording.status` → `FAILED`
+  </Step>
+</Steps>
+
+## Pause uploads
+
+If the studio setting `pauseUploads` is `true`, the client upload queue is held locally and not sent to the server until the session ends. This is useful for participants on unreliable connections — all chunks are uploaded in a single burst after recording stops rather than competing with the live stream for bandwidth.
+
+```typescript
+// Controlled via studio settings
+pauseUploads: true  // hold chunks locally; upload after session ends
+pauseUploads: false // upload chunks immediately as they are captured (default)
+```
+
+<Warning>
+If a participant closes their browser tab while `pauseUploads` is `true` and chunks have not yet been uploaded, those chunks will be lost. Inform participants to keep the tab open until the upload completes.
+</Warning>

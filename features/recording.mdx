@@ -1,0 +1,354 @@
+---
+title: "Recording"
+description: "Studio-grade local recording using the MediaRecorder API with chunk-based uploads and automatic retry."
+---
+
+Audora records each participant's media stream **locally in their browser** using the native [MediaRecorder API](https://developer.mozilla.org/en-US/docs/Web/API/MediaRecorder). Chunks are uploaded to the server as they are produced, so a network drop mid-session loses at most one chunk rather than the entire recording.
+
+## How it works
+
+<Steps>
+  <Step title="Stream acquisition">
+    The `useMediaDevices` hook enumerates cameras, microphones, and speakers, then opens a `getUserMedia` stream. The resolved `MediaStream` is stored in the system stream store and passed to the recording hook.
+  </Step>
+  <Step title="Codec selection">
+    Before creating a `MediaRecorder`, Audora calls `MediaRecorder.isTypeSupported()` against a ranked list of MIME types and picks the first supported option.
+  </Step>
+  <Step title="Chunk emission">
+    The `MediaRecorder` is started with a `timeSlice` (default 5 000 ms for the basic hook; the advanced hook restarts the recorder every `chunkDurationMs`). Each `ondataavailable` event produces a `ChunkMeta` blob with index, timestamps, and size.
+  </Step>
+  <Step title="Chunk upload">
+    Each chunk is immediately uploaded to `POST /recording/chunks` as `multipart/form-data`. The upload system processes chunks sequentially to preserve order and retries failed requests with exponential backoff.
+  </Step>
+  <Step title="Session end">
+    When the host ends the meeting or the participant stops recording, the `MediaRecorder` is stopped, any remaining queued chunks are flushed, and the server is notified via a `recording:stop` WebSocket message.
+  </Step>
+</Steps>
+
+## Codec selection order
+
+The browser is queried for support in the following order. The first supported type wins; if none match, `video/webm` is used as the fallback.
+
+| Priority | MIME type | Notes |
+|----------|-----------|-------|
+| 1 | `video/webm;codecs=vp8,opus` | VP8 video + Opus audio (widest support) |
+| 2 | `video/webm;codecs=vp9,opus` | VP9 video + Opus audio (better compression) |
+| 3 | `video/webm;codecs=vp8` | VP8 video only |
+| 4 | `video/webm` | Generic WebM |
+| 5 | `audio/webm;codecs=opus` | Audio-only Opus |
+| 6 | `audio/webm` | Generic WebM audio |
+| 7 | `audio/mp4` | AAC in MP4 container |
+| 8 | `audio/ogg;codecs=opus` | Opus in Ogg container |
+| 9 | `audio/wav` | Uncompressed PCM |
+| fallback | `video/webm` | Always available |
+
+<Tip>
+For audio-only studios, the preferred codec resolves to `audio/webm;codecs=opus`, which provides excellent compression at 128 kbps.
+</Tip>
+
+## `useRecording` hook
+
+The primary recording hook accepts a live `MediaStream` and exposes start/stop controls.
+
+```typescript
+import { useRecording } from '@/hooks/recording/useRecording';
+
+const {
+  startRecording,
+  stopRecording,
+  isRecording,
+} = useRecording({
+  stream,
+  mimeType,        // optional — override codec selection
+  timeSliceMs,     // optional — chunk interval in ms (default: 5000)
+  onStart,         // optional callback
+  onStop,          // optional callback
+  onError,         // optional (error: Error) => void
+  onChunk,         // optional (chunk: ChunkMeta) => void
+});
+```
+
+### `UseRecordingOptions`
+
+```typescript
+interface UseRecordingOptions {
+  stream: MediaStream | null;
+  mimeType?: string;
+  timeSliceMs?: number;
+  onStart?: () => void;
+  onStop?: () => void;
+  onError?: (error: Error) => void;
+  onChunk?: (chunk: ChunkMeta) => void;
+}
+```
+
+### Return values
+
+| Value | Type | Description |
+|-------|------|-------------|
+| `startRecording` | `() => Promise<void>` | Acquires codec, creates `MediaRecorder`, begins capturing |
+| `stopRecording` | `() => void` | Stops the active recorder and triggers `onStop` |
+| `isRecording` | `boolean` | `true` while the recorder is in the `recording` state |
+
+### `ChunkMeta`
+
+```typescript
+interface ChunkMeta {
+  blob: Blob;
+  index: number;
+  timestamp: number;
+  startTime: number;
+  endTime: number;
+}
+```
+
+## `useAdvancedRecording` hook
+
+For sessions that need a countdown before recording and automatic chunk rotation, use `useAdvancedRecording`. It restarts the `MediaRecorder` at the end of each chunk interval, ensuring clean segment boundaries.
+
+```typescript
+import { useAdvancedRecording } from '@/hooks/recording/useAdvancedRecording';
+
+const {
+  startRecording,
+  stopRecording,
+  isRecording,
+  isCountdownActive,
+  countdownValue,
+  totalDuration,
+  chunkIndex,
+  formatDuration,
+} = useAdvancedRecording({
+  stream,
+  chunkDurationMs: 5000,   // default: 5 seconds
+  countdownDuration: 5,    // default: 5 seconds
+  onChunkAvailable: (chunk) => uploadChunk(chunk),
+  onRecordingStart: () => console.log('Recording started'),
+  onCountdownStart: () => showCountdownOverlay(),
+});
+```
+
+### Options
+
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `stream` | `MediaStream \| null` | — | The media stream to record |
+| `chunkDurationMs` | `number` | `5000` | Duration of each recording segment in ms |
+| `countdownDuration` | `number` | `5` | Countdown length in seconds before recording begins |
+| `mimeType` | `string` | Auto-detected | Override codec selection |
+| `onChunkAvailable` | `(chunk: ChunkData) => void` | — | Called with each completed chunk |
+| `onRecordingStart` | `() => void` | — | Called when recording actually begins (after countdown) |
+| `onRecordingStop` | `() => void` | — | Called when recording stops |
+| `onCountdownStart` | `() => void` | — | Called when the countdown begins |
+| `onCountdownComplete` | `() => void` | — | Called when the countdown reaches zero |
+| `onError` | `(error: Error) => void` | — | Error handler |
+
+## Upload system
+
+### `UploadConfig`
+
+```typescript
+interface UploadConfig {
+  endpoint: string;
+  chunkSize?: number;      // default: 1 048 576 (1 MB)
+  retryAttempts?: number;  // default: 3
+  retryDelay?: number;     // default: 1000 ms
+  onProgress?: (progress: UploadProgress) => void;
+  onError?: (error: string) => void;
+  onComplete?: (result: UploadResult) => void;
+}
+```
+
+### Chunk upload sequence
+
+Each chunk is wrapped in a `FormData` payload and sent to `POST /recording/chunks`:
+
+```
+FormData fields:
+  chunk      — Blob  — the raw media segment
+  index      — string (number) — sequential chunk index
+  timestamp  — string (number) — Unix ms timestamp of the chunk
+  size       — string (number) — chunk size in bytes
+  id         — string — UUID for this chunk
+```
+
+The server responds with:
+
+```json
+{
+  "url": "https://example.com/chunks/chunk-0.webm",
+  "chunkUrl": "https://example.com/chunks/chunk-0.webm"
+}
+```
+
+### Retry logic
+
+Failed chunk uploads are retried automatically. The delay between attempts grows exponentially:
+
+| Attempt | Delay |
+|---------|-------|
+| 1 (initial) | — |
+| 2 | `retryDelay × 1` (default 1 s) |
+| 3 | `retryDelay × 2` (default 2 s) |
+
+After all attempts are exhausted, the error `"Upload failed after all retry attempts"` is surfaced and the upload transitions to `ERROR` status.
+
+### Pause and resume
+
+Uploads can be paused and resumed at any point without losing progress. The upload manager polls for status changes every 100 ms before sending the next chunk.
+
+```typescript
+// Pause an in-progress upload
+pauseUpload();
+
+// Resume from where it left off
+resumeUpload();
+
+// Abort entirely (cannot be resumed)
+cancelUpload();
+```
+
+### `UploadStatus` enum
+
+```typescript
+enum UploadStatus {
+  IDLE = 'idle',
+  UPLOADING = 'uploading',
+  PAUSED = 'paused',
+  COMPLETED = 'completed',
+  ERROR = 'error',
+  CANCELLED = 'cancelled',
+}
+```
+
+### `UploadProgress`
+
+```typescript
+interface UploadProgress {
+  uploadedChunks: number;
+  totalChunks: number;
+  percentage: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  currentChunkSize: number;
+  estimatedTimeRemaining: number; // ms
+  uploadSpeed: number;            // bytes/sec
+}
+```
+
+### `UploadResult`
+
+```typescript
+interface UploadResult {
+  success: boolean;
+  uploadedChunks: number;
+  totalChunks: number;
+  uploadedBytes: number;
+  totalBytes: number;
+  duration: number;      // total upload duration in ms
+  recordingId?: string;
+  urls?: string[];       // array of uploaded chunk URLs
+  error?: string;
+}
+```
+
+## Code examples
+
+<CodeGroup>
+
+```tsx Basic recording
+import { useRecording } from '@/hooks/recording/useRecording';
+
+function RecordButton({ stream }: { stream: MediaStream }) {
+  const { startRecording, stopRecording, isRecording } = useRecording({
+    stream,
+    timeSliceMs: 5000,
+    onChunk: (chunk) => {
+      // Upload each chunk as it arrives
+      uploadChunk(chunk);
+    },
+    onError: (err) => console.error('Recording error:', err),
+  });
+
+  return (
+    <button onClick={isRecording ? stopRecording : startRecording}>
+      {isRecording ? 'Stop' : 'Start'}
+    </button>
+  );
+}
+```
+
+```tsx Advanced recording with countdown
+import { useAdvancedRecording } from '@/hooks/recording/useAdvancedRecording';
+
+function StudioRecorder({ stream }: { stream: MediaStream }) {
+  const {
+    startRecording,
+    stopRecording,
+    isRecording,
+    isCountdownActive,
+    countdownValue,
+    totalDuration,
+    formatDuration,
+  } = useAdvancedRecording({
+    stream,
+    chunkDurationMs: 5000,
+    countdownDuration: 3,
+    onChunkAvailable: async (chunk) => {
+      const formData = new FormData();
+      formData.append('chunk', chunk.blob, `chunk-${chunk.index}.webm`);
+      formData.append('index', chunk.index.toString());
+      formData.append('timestamp', chunk.timestamp.toString());
+      formData.append('size', chunk.size.toString());
+      formData.append('id', crypto.randomUUID());
+      await fetch('/recording/chunks', { method: 'POST', body: formData });
+    },
+  });
+
+  if (isCountdownActive) return <div>Starting in {countdownValue}...</div>;
+
+  return (
+    <div>
+      <button onClick={isRecording ? stopRecording : startRecording}>
+        {isRecording ? 'Stop' : 'Record'}
+      </button>
+      {isRecording && <span>{formatDuration(totalDuration)}</span>}
+    </div>
+  );
+}
+```
+
+```typescript Permission check
+const requestPermissions = async () => {
+  try {
+    await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+  } catch (error) {
+    console.error('Permissions denied:', error);
+  }
+};
+```
+
+</CodeGroup>
+
+## Browser compatibility
+
+| Browser | Minimum version | Notes |
+|---------|-----------------|-------|
+| Chrome | 47+ | Full support including VP9 |
+| Firefox | 25+ | Opus/WebM preferred |
+| Safari | 14.1+ | H.264/MP4 preferred; VP8/VP9 added in 15.4 |
+| Edge | 79+ | Chromium-based; same as Chrome |
+
+## Common errors
+
+| Error message | Cause | Resolution |
+|---------------|-------|------------|
+| `"No media tracks available for recording"` | The `MediaStream` has no audio or video tracks | Verify `getUserMedia` succeeded and the stream has tracks |
+| `"Recording is already in progress"` | `startRecording` called while a recorder is active | Call `stopRecording` first |
+| `"Upload already in progress"` | `uploadChunks` called while an upload is running | Wait for the current upload to complete or cancel it |
+| `"Upload cancelled"` | `cancelUpload` was called | Expected — handle in `onError` if needed |
+| `"Upload failed after all retry attempts"` | Persistent network or server error | Check network connectivity and server logs |
+
+<Warning>
+Always request microphone (and camera, if `VIDEO_AUDIO` mode) permissions before calling `startRecording`. Calling `getUserMedia` too late — for example, on a button click in Safari — may be blocked by the browser's autoplay policy.
+</Warning>

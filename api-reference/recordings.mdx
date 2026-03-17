@@ -1,0 +1,78 @@
+---
+title: "Recording endpoints"
+description: "Upload recording chunks from browser sessions."
+---
+
+The recording endpoint accepts binary media chunks from the browser's `MediaRecorder` API during an active session. Chunks are uploaded as multipart form data.
+
+<Note>
+Authentication is not currently enforced on this endpoint. It is intended for use during an active recording session initiated from the studio.
+</Note>
+
+---
+
+## Upload chunk
+
+`POST /recording/chunks`
+
+Upload a single recording chunk. The server accepts the raw binary file under the `chunk` field of a multipart form.
+
+### Request
+
+**Content-Type:** `multipart/form-data`
+
+<ParamField body="chunk" type="file" required>
+  A binary media chunk (e.g., a WebM blob produced by `MediaRecorder`). The field name must be exactly `chunk`.
+</ParamField>
+
+### Response
+
+**`200 OK`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Chunk uploaded successfully"`.</ResponseField>
+
+**Error codes:** `400` (no chunk file provided)
+
+<CodeGroup>
+
+```bash Upload chunk (file)
+curl --request POST \
+  --url http://localhost:9000/recording/chunks \
+  --form 'chunk=@/path/to/chunk.webm'
+```
+
+```javascript Browser MediaRecorder
+// Inside a MediaRecorder ondataavailable handler:
+mediaRecorder.ondataavailable = async (event) => {
+  if (event.data.size === 0) return;
+
+  const formData = new FormData();
+  formData.append('chunk', event.data, 'chunk.webm');
+
+  await fetch('http://localhost:9000/recording/chunks', {
+    method: 'POST',
+    body: formData,
+  });
+};
+```
+
+</CodeGroup>
+
+---
+
+## Data model
+
+Recording chunks are assembled into `Recording` records in the database. Each recording belongs to a `Track`, which belongs to a `Project`.
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | UUID. |
+| `trackId` | string | Parent track UUID. |
+| `displayName` | string | Human-readable name for the recording. |
+| `videoUrl` | string? | URL of the merged video file once processing completes. |
+| `duration` | number? | Duration in seconds. |
+| `resolution` | string | Video resolution, default `"1280x720"`. |
+| `thumbnailUrl` | string? | Thumbnail image URL. |
+| `status` | string | `RECORDING`, `MERGING`, `COMPLETED`, or `FAILED`. |
+| `createdAt` | string | ISO 8601 timestamp. |

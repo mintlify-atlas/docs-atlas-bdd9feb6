@@ -1,0 +1,79 @@
+---
+title: "Track endpoints"
+description: "Retrieve and manage recording tracks."
+---
+
+Tracks represent individual audio or video streams within a project. Each track contains one or more `Recording` records that are assembled into a final media file.
+
+<Note>
+The track router is defined but no routes are currently registered. The `createTrack`, `getTrack`, `getTracks`, and `deleteTrack` controller functions exist in the codebase (`src/controllers/track.controller.ts`) and are ready to be wired up. This page documents the intended API surface based on the implemented controller logic.
+</Note>
+
+---
+
+## Create track
+
+The `createTrack` controller is implemented and accepts the following parameters:
+
+### Request body
+
+<ParamField body="title" type="string" required>
+  Display name for the track.
+</ParamField>
+
+<ParamField body="projectId" type="string" required>
+  UUID of the project this track belongs to.
+</ParamField>
+
+<ParamField body="trackType" type="string" required>
+  Type of track. Value is validated by the controller but the enum is not yet enforced at the schema level.
+</ParamField>
+
+### Response (when route is active)
+
+**`201 Created`**
+
+<ResponseField name="success" type="boolean">Always `true` on success.</ResponseField>
+<ResponseField name="message" type="string">`"Track created successfully"`.</ResponseField>
+<ResponseField name="data" type="object">
+  <Expandable title="track properties">
+    <ResponseField name="id" type="string">UUID of the track.</ResponseField>
+    <ResponseField name="name" type="string">Track name (nullable).</ResponseField>
+    <ResponseField name="projectId" type="string">Parent project UUID.</ResponseField>
+    <ResponseField name="mergedVideoUrl" type="string">URL of the final merged video, populated after processing.</ResponseField>
+    <ResponseField name="createdAt" type="string">ISO 8601 timestamp.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+**Error codes:** `400` (missing title, projectId, or trackType), `500`
+
+---
+
+## Data model
+
+The `Track` model in the database:
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | string | UUID, primary key. |
+| `name` | string? | Optional display name. |
+| `projectId` | string | Parent project UUID (foreign key). |
+| `mergedVideoUrl` | string? | URL of the assembled output file. |
+| `createdAt` | string | ISO 8601 timestamp. |
+
+Each track has a one-to-many relationship with `Recording` records.
+
+---
+
+## Track in the signaling protocol
+
+During a live session, the `track-id` WebSocket message associates a track with the active room:
+
+```json
+{
+  "type": "track-id",
+  "data": { "trackId": "<track-uuid>" }
+}
+```
+
+The signal server stores the `trackId` on the room object and broadcasts it to all other participants. See [WebSocket signaling](/api-reference/websocket) for details.
