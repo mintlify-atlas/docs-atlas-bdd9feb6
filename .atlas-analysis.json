@@ -1,0 +1,109 @@
+{
+  "projectType": "saas",
+  "projectName": "Audora",
+  "projectDescription": "Audora is a full-stack platform for high-quality remote podcast recording with real-time WebRTC communication, multipart S3 uploads, and media processing pipelines.",
+  "theme": "mint",
+  "primaryColor": "#7c7c7c",
+  "lightColor": "#040404",
+  "darkColor": "#dadada",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": ["introduction", "quickstart", "architecture"]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/studios",
+              "features/projects",
+              "features/recording",
+              "features/real-time-communication",
+              "features/media-processing"
+            ]
+          },
+          {
+            "group": "Self-Hosting",
+            "pages": [
+              "self-hosting/prerequisites",
+              "self-hosting/docker-compose",
+              "self-hosting/environment-variables",
+              "self-hosting/cicd"
+            ]
+          },
+          {
+            "group": "Development",
+            "pages": [
+              "development/monorepo",
+              "development/database",
+              "development/contributing"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": ["api-reference/overview", "api-reference/authentication"]
+          },
+          {
+            "group": "Endpoints",
+            "pages": [
+              "api-reference/auth",
+              "api-reference/studio",
+              "api-reference/projects",
+              "api-reference/meetings",
+              "api-reference/recordings",
+              "api-reference/tracks"
+            ]
+          },
+          {
+            "group": "Signal Server",
+            "pages": ["api-reference/websocket"]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "High-quality remote audio/video recording via WebRTC peer-to-peer connections",
+    "Real-time signaling server using WebSockets for session coordination",
+    "Chunk-based S3 multipart uploads with automatic retry and resume",
+    "Studio management with configurable recording settings (quality, codec, noise reduction)",
+    "Project and track organization for multi-participant recordings",
+    "Media processing with FFmpeg for transcoding and audio normalization",
+    "NextAuth.js authentication with credentials and Google OAuth",
+    "Turborepo monorepo with separate frontend, API, and signal server services",
+    "Docker Compose deployment with health checks for all services",
+    "GitHub Actions CI/CD pipelines for automated deployment"
+  ],
+  "publicApiSurface": [
+    "POST /auth/register",
+    "POST /auth/login",
+    "POST /auth/google",
+    "GET /studio/get",
+    "POST /studio/create",
+    "PUT /studio/update",
+    "DELETE /studio/delete",
+    "POST /studio/update-setting",
+    "GET /project/get/:projectId",
+    "GET /project/get-all/:studioId",
+    "POST /project/create",
+    "PUT /project/update/:projectId",
+    "DELETE /project/delete/:projectId",
+    "POST /meeting/generate-token",
+    "POST /recording/chunks",
+    "GET /track/*",
+    "GET /profile/*",
+    "WebSocket: webrtc:offer",
+    "WebSocket: webrtc:answer",
+    "WebSocket: webrtc:ice-candidate",
+    "WebSocket: room:join",
+    "WebSocket: room:leave"
+  ]
+}
